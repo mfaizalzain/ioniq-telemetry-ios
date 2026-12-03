@@ -231,7 +231,10 @@ final class CarPlayCoordinator {
         if let live = consumptionEstimator.kwhPer100Km {
             items.append(CPInformationItem(
                 title: "Live use",
-                detail: String(format: "%.1f kWh/100 km", live)
+                detail: CarPlayMetrics.formatConsumption(
+                    kwhPer100Km: Double(live),
+                    unitSystem: services.userPreferences.unitSystem
+                )
             ))
         }
         if let arrival = lastArrivalEstimate?.destination {
@@ -245,11 +248,18 @@ final class CarPlayCoordinator {
             items.append(CPInformationItem(title: "Low tyre", detail: low))
         }
         // Reassigning `items` updates in place; pushing a new template would not.
-        statusTemplate.items = items
+        // `CPInformationTemplate` keeps the first 10 items and drops the rest
+        // silently, so clamp here rather than discovering a missing row on a head
+        // unit: the oldest optional rows ("Arrive", "Low tyre") go last and the
+        // core battery readings are never the ones dropped.
+        statusTemplate.items = CarPlayLimits.clamp(items, to: CarPlayLimits.informationItemLimit)
     }
 
     private var estimatedRangeText: String {
-        guard let soc = telemetry.socDisplay ?? telemetry.socBms else { return "—" }
+        let unitSystem = services.userPreferences.unitSystem
+        guard let soc = telemetry.socDisplay ?? telemetry.socBms else {
+            return CarPlayMetrics.formatDistance(km: .nan, unitSystem: unitSystem, decimals: 0)
+        }
         let usableKwh = Ioniq5RoutingConstants.usableKwhForProfile(
             services.userPreferences.activeProfileId,
             customKwh: services.userPreferences.customUsableBatteryKwh
@@ -258,10 +268,17 @@ final class CarPlayCoordinator {
         //   1. Learn from trip history if enough data exists
         //   2. Adjust baseline for HVAC in extreme temperatures
         //   3. range = soc% × usableKwh / effectiveConsumption × 100
+        //
+        // `usableKwh` of 0 is "no profile", not a pack, so the helper returns nil
+        // rather than the ±Infinity this used to render as a range.
         let ambientTempC = telemetry.ambientTempC
         let consumption = effectiveConsumptionKwhPer100Km(ambientTempC: ambientTempC, learned: learnedConsumption)
-        let km = estimatedRangeKm(socPercent: Double(soc), usableKwh: usableKwh, consumptionKwhPer100Km: Double(consumption))
-        return String(format: "%.0f km", km)
+        let km = CarPlayMetrics.estimatedRangeKm(
+            socPercent: soc,
+            usableKwh: usableKwh,
+            consumptionKwhPer100Km: Double(consumption)
+        )
+        return CarPlayMetrics.formatDistance(km: km ?? .nan, unitSystem: unitSystem, decimals: 0)
     }
 
     private var packTempText: String {
@@ -280,6 +297,10 @@ final class CarPlayCoordinator {
     // MARK: - Charging
 
     private func refreshCharging() {
+        let usableKwh = Ioniq5RoutingConstants.usableKwhForProfile(
+            services.userPreferences.activeProfileId,
+            customKwh: services.userPreferences.customUsableBatteryKwh
+        )
         guard telemetry.isCharging else {
             chargingTemplate.items = [
                 CPInformationItem(title: "Status", detail: "Not charging")
@@ -294,29 +315,25 @@ final class CarPlayCoordinator {
             CPInformationItem(title: "Charge", detail: soc.map { String(format: "%.0f%%", $0) } ?? "—"),
             CPInformationItem(title: "Power", detail: format(power, "kW", decimals: 1))
         ]
-        if let toEighty = timeToTarget(80) {
-            items.append(CPInformationItem(title: "To 80%", detail: toEighty))
+        // Three distinct outcomes, not "row missing": a forecast, an honest "--",
+        // and the reached label. The Android screen collapsed every failure —
+        // unplugged, SOC null, power ≤ 1 kW — into "Reached"/"Full", so a parked
+        // car with no OBD reading claimed to be fully charged.
+        for (target, reached) in [(Float(80), "Reached"), (Float(100), "Full")] {
+            let label = CarPlayMetrics.chargeTimeLabel(
+                socPercent: soc,
+                powerKw: power,
+                usableKwh: usableKwh,
+                isCharging: true,
+                targetSocPercent: target,
+                reachedLabel: reached
+            )
+            items.append(CPInformationItem(
+                title: "To \(Int(target))%",
+                detail: label == CarPlayMetrics.chargeTimeUnknown ? "—" : label
+            ))
         }
-        if let toFull = timeToTarget(100) {
-            items.append(CPInformationItem(title: "To 100%", detail: toFull))
-        }
-        chargingTemplate.items = items
-    }
-
-    /// Linear extrapolation at the current rate. Deliberately simple: the real
-    /// taper is in `ChargeCurve`, but a driver watching the screen wants the
-    /// current rate's implication, not a model's opinion.
-    private func timeToTarget(_ target: Float) -> String? {
-        guard let soc = telemetry.socDisplay ?? telemetry.socBms, soc < target,
-              let power = telemetry.powerKw, power > 1 else { return nil }
-        let usableKwh = Ioniq5RoutingConstants.usableKwhForProfile(
-            services.userPreferences.activeProfileId,
-            customKwh: services.userPreferences.customUsableBatteryKwh
-        )
-        let kwhNeeded = usableKwh * Double(target - soc) / 100
-        let minutes = Int(kwhNeeded / Double(abs(power)) * 60)
-        guard minutes > 0, minutes < 24 * 60 else { return nil }
-        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes) min"
+        chargingTemplate.items = CarPlayLimits.clamp(items, to: CarPlayLimits.informationItemLimit)
     }
 
     // MARK: - Chargers
@@ -440,12 +457,14 @@ final class CarPlayCoordinator {
         )
         // CarPlay caps a POI template at 12 entries; sending more is dropped
         // silently, so trim to the nearest within comfort/tight bounds first.
-        let visible = candidates.prefix(12)
+        let visible = CarPlayLimits.clamp(candidates, to: CarPlayLimits.pointOfInterestLimit)
+        let unitSystem = services.userPreferences.unitSystem
         chargersTemplate.setPointsOfInterest(
             visible.map {
                 CarPlayPointOfInterest.make(
                     from: $0,
                     origin: origin,
+                    unitSystem: unitSystem,
                     onSetDestination: { [weak self] charger in
                         self?.setPoiDestination(charger)
                     }
@@ -458,15 +477,13 @@ final class CarPlayCoordinator {
     // MARK: - Trips
 
     private func reloadTrips() {
+        let unitSystem = services.userPreferences.unitSystem
         let trips = (try? services.tripLog.trips(limit: 20)) ?? []
         let items = trips.map { trip -> CPListItem in
             let item = CPListItem(
                 text: trip.startTime.formatted(date: .abbreviated, time: .shortened),
-                detailText: String(
-                    format: "%.1f km · %.1f kWh",
-                    trip.distanceKm,
-                    trip.energyUsedKwh
-                )
+                detailText: "\(CarPlayMetrics.formatDistance(km: Double(trip.distanceKm), unitSystem: unitSystem))"
+                    + String(format: " · %.1f kWh", trip.energyUsedKwh)
             )
             // No handler: a trip detail screen would be attention-heavy, and there
             // is nothing actionable on it while driving.
@@ -481,6 +498,7 @@ final class CarPlayCoordinator {
     // MARK: - Plan
 
     private func reloadPlan() {
+        let unitSystem = services.userPreferences.unitSystem
         guard let plan = lastPlan else {
             lastPlanLiveItem = nil
             lastPlanDestinationItem = nil
@@ -501,13 +519,13 @@ final class CarPlayCoordinator {
         for (index, stop) in plan.stops.enumerated() {
             let item = CPListItem(
                 text: "\(index + 1). \(stop.charger.name)",
-                detailText: String(
-                    format: "%.1f km away · arrive %.0f%% · charge %d min · depart %.0f%%",
-                    stop.distanceFromOriginKm,
-                    stop.arrivalSoc,
-                    stop.chargeMinutes,
-                    stop.departureSoc
-                )
+                detailText: "\(CarPlayMetrics.formatDistance(km: Double(stop.distanceFromOriginKm), unitSystem: unitSystem))"
+                    + String(
+                        format: " away · arrive %.0f%% · charge %d min · depart %.0f%%",
+                        stop.arrivalSoc,
+                        stop.chargeMinutes,
+                        stop.departureSoc
+                    )
             )
             // Same as trips: nothing actionable while driving.
             item.isEnabled = false
@@ -962,15 +980,25 @@ final class CarPlayCoordinator {
         }
     }
 
+    /// The remaining-distance string in the driver's unit system. Kept in one
+    /// place because three branches of `remainingDistanceText` quote it.
+    private func remainingText(km: Double) -> String {
+        let formatted = CarPlayMetrics.formatDistance(
+            km: km,
+            unitSystem: services.userPreferences.unitSystem
+        )
+        return "\(formatted) remaining"
+    }
+
     /// Formats the distance still left on the active route. The plan's total
     /// distance is used until a fresh CarPlay location is available.
     private func remainingDistanceText(for plan: TripPlan) -> String {
         guard let position = CarPlayLocation.shared.freshFix else {
-            return String(format: "%.1f km remaining", plan.totalDistanceKm)
+            return remainingText(km: Double(plan.totalDistanceKm))
         }
         let routePoints = services.activePlan.currentRoutePoints
         guard !routePoints.isEmpty else {
-            return String(format: "%.1f km remaining", plan.totalDistanceKm)
+            return remainingText(km: Double(plan.totalDistanceKm))
         }
         let (alongKm, _) = RouteGeo.projectOntoRoute(
             points: routePoints,
@@ -978,7 +1006,7 @@ final class CarPlayCoordinator {
             lon: position.lon,
             totalKm: plan.totalDistanceKm
         )
-        return String(format: "%.1f km remaining", max(plan.totalDistanceKm - alongKm, 0))
+        return remainingText(km: max(Double(plan.totalDistanceKm) - Double(alongKm), 0))
     }
 
     // MARK: - Occupancy
@@ -1017,7 +1045,10 @@ final class CarPlayCoordinator {
                   matched.isOccupied else { return }
 
             self.lastAlertedStopId = first.charger.id
-            let distance = String(format: "%.1f km", first.distanceFromOriginKm)
+            let distance = CarPlayMetrics.formatDistance(
+                km: Double(first.distanceFromOriginKm),
+                unitSystem: self.services.userPreferences.unitSystem
+            )
             let alert = CPAlertTemplate(
                 titleVariants: [
                     "Next stop is full",
@@ -1098,15 +1129,9 @@ private func effectiveConsumptionKwhPer100Km(
 }
 
 /// Range remaining at `socPercent` of a `usableKwh` pack, in km.
-/// Mirrors Android's `estimatedRangeKm()` in ChargerReach.kt.
-private func estimatedRangeKm(
-    socPercent: Double,
-    usableKwh: Double,
-    consumptionKwhPer100Km: Double
-) -> Double {
-    guard consumptionKwhPer100Km > 0 else { return 0 }
-    return socPercent / 100 * usableKwh / consumptionKwhPer100Km * 100
-}
+/// Superseded by `CarPlayMetrics.estimatedRangeKm`, which also rejects an
+/// unusable pack size; kept here only as the doc-comment trail for the Android
+/// `ChargerReach.kt` counterpart.
 
 // MARK: - Charger reachability
 //
@@ -1157,10 +1182,15 @@ private func rankChargers(
         .map { charger in
             let straightLineKm = approxDistanceKm(origin, LatLon(lat: charger.lat, lon: charger.lon))
             let driveKm = straightLineKm * Double(roadDetourFactor)
-            let arrivalSoc = socPercent.map { soc -> Float in
-                let kwhNeeded = Float(driveKm / 100.0) * consumption
-                return soc - (kwhNeeded / usableKwh * 100)
-            }
+            // Nil means "cannot say", which becomes `.unknown`. Dividing by a
+            // cleared pack size used to produce -infinity, reported as the very
+            // confident "out of range".
+            let arrivalSoc = CarPlayMetrics.arrivalSocPercent(
+                socPercent: socPercent,
+                driveKm: driveKm,
+                usableKwh: Double(usableKwh),
+                consumptionKwhPer100Km: Double(consumption)
+            )
             return ChargerCandidate(
                 charger: charger,
                 straightLineKm: straightLineKm,

@@ -3,3 +3,5 @@
 Auto-connect: save your BLE OBD-II adapter and the app opens a session by itself when the car wakes — iOS relaunches it in the background, so there is no app to open and no Connect button to tap. The switch lives in Settings → OBD, next to the saved adapter and its last-connected time.
 
 The Bluetooth permission prompt now appears at first open instead of at "Find Adapter", because the app needs its Bluetooth manager available from launch for the wake-up to work.
+
+On the car screen, every distance now follows your unit setting, and the charging page distinguishes a real forecast from a reading it cannot make.

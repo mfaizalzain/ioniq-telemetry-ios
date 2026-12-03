@@ -23,13 +23,14 @@ enum CarPlayPointOfInterest {
     static func make(
         from candidate: ChargerCandidate,
         origin: LatLon,
+        unitSystem: UnitSystem = .metric,
         onSetDestination: (@MainActor (Charger) -> Void)? = nil
     ) -> CPPointOfInterest {
         let charger = candidate.charger
         let coordinate = CLLocationCoordinate2D(latitude: charger.lat, longitude: charger.lon)
         let mapItem = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         mapItem.name = charger.name
-        let detail = subtitle(for: candidate, origin: origin)
+        let detail = subtitle(for: candidate, origin: origin, unitSystem: unitSystem)
 
         let poi = CPPointOfInterest(
             location: mapItem,
@@ -71,7 +72,8 @@ enum CarPlayPointOfInterest {
 
     private static func subtitle(
         for candidate: ChargerCandidate,
-        origin: LatLon
+        origin: LatLon,
+        unitSystem: UnitSystem
     ) -> String {
         let charger = candidate.charger
         var parts: [String] = []
@@ -79,7 +81,10 @@ enum CarPlayPointOfInterest {
             let ultra = candidate.isUltraFast ? " ⚡" : ""
             parts.append(String(format: "%.0f kW%@", charger.maxPowerKw, ultra))
         }
-        parts.append(String(format: "%.1f km", distanceKm(origin, charger)))
+        parts.append(CarPlayMetrics.formatDistance(
+            km: distanceKm(origin, charger),
+            unitSystem: unitSystem
+        ))
         if let arrival = candidate.arrivalSoc {
             switch candidate.reach {
             case .comfortable:

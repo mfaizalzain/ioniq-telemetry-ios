@@ -49,6 +49,31 @@ logged were exactly the ones where the phone stayed in a pocket.
 - While a connection request is parked the reconnect supervisor stands down — re-scanning
   every backoff cycle would fight iOS for a result the app is woken for.
 
+### Fixed
+
+Ported from the Android 1.0.21 correctness pass — the CarPlay screen had its own copies
+of Android Auto's range, reach and charge-forecast maths, and inherited every bug fixed
+there. They now live in `CarPlay/CarPlayMetrics.swift` with the same guards, so the two
+platforms cannot drift again.
+
+- **A cleared or unresolved pack size no longer renders as `inf`.** Range divides by
+  `usableKwh`, and a profile that resolves to 0 (or a custom override the user cleared)
+  produced ±Infinity, which the status template dutifully displayed. It now reads `--`.
+- **Charger reach is "unknown" instead of "out of range" when the inputs cannot support a
+  call.** The same division produced `-infinity` arrival SOC, which ranked as a confident
+  *out of range* — worse than admitting it does not know.
+- **Every CarPlay distance honours the unit setting.** The status tile, charger rows,
+  trip rows, plan stops, remaining distance and the occupancy alert all appended a
+  hardcoded " km", so an imperial driver was told a metric figure on the one screen they
+  read while driving. Consumption follows too (`kWh/100 km` vs `mi/kWh`).
+- **Charge-time rows no longer vanish, and only claim "Reached"/"Full" when they are.**
+  "To 80%" / "To 100%" previously disappeared whenever a forecast was impossible
+  (unplugged, SOC unknown, power ≤ 1 kW); they now distinguish a forecast (`N min`), no
+  data (`—`) and genuinely at target.
+- **Template item counts are clamped to the documented caps** (`CPInformationTemplate`
+  10 items, `CPPointOfInterestTemplate` 12 points). Over-limit content is dropped
+  silently by the host, so an over-full status screen just loses rows with no error.
+
 ## [1.0.11] — 2026-10-30 — build 21
 
 TestFlight.
