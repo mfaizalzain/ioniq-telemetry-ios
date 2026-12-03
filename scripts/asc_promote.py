@@ -381,8 +381,7 @@ def cmd_release(args) -> None:
         vid = None
 
     if args.dry_run:
-        detail = call("GET", f"/appStoreVersionLocalizations?filter[appStoreVersion]={src_id}"
-                             "&fields[appStoreVersionLocalizations]=locale&limit=50", tok=tok)["data"]
+        detail = localizations(src_id)
         print(f"DRY RUN — would create version {target} with {len(detail)} localization(s): "
               f"{[d['attributes']['locale'] for d in detail]}")
         for d in detail:
@@ -409,11 +408,9 @@ def cmd_release(args) -> None:
         vid = created["id"]
         print(f"created version {target} id={vid}")
 
-        src_locs = call("GET", f"/appStoreVersionLocalizations?filter[appStoreVersion]={src_id}"
-                               "&fields[appStoreVersionLocalizations]=locale,description,keywords,"
-                               "supportUrl,marketingUrl,promotionalText&limit=50", tok=tok)["data"]
-        for loc in src_locs:
-            attrs = {k: v for k, v in loc["attributes"].items() if k != "locale"}
+        for loc in localizations(src_id):
+            attrs = {k: v for k, v in loc["attributes"].items()
+                     if k not in {"locale", "whatsNew"} and v not in (None, "")}
             new_loc = call("POST", "/appStoreVersionLocalizations", {
                 "data": {"type": "appStoreVersionLocalizations",
                          "attributes": {"locale": loc["attributes"]["locale"], **attrs},
