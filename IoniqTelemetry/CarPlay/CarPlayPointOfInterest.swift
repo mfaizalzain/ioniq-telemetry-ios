@@ -49,7 +49,7 @@ enum CarPlayPointOfInterest {
         let destination = LatLon(lat: charger.lat, lon: charger.lon)
         let name = charger.name
         poi.primaryButton = CPTextButton(
-            title: "Navigate",
+            title: String(localized: "Navigate"),
             textStyle: .confirm
         ) { _ in
             Task { @MainActor in
@@ -59,7 +59,7 @@ enum CarPlayPointOfInterest {
         if let onSetDestination {
             let destinationCharger = charger
             poi.secondaryButton = CPTextButton(
-                title: "Set as destination",
+                title: String(localized: "Set as destination"),
                 textStyle: .normal
             ) { _ in
                 Task { @MainActor in
@@ -79,7 +79,7 @@ enum CarPlayPointOfInterest {
         var parts: [String] = []
         if charger.maxPowerKw > 0 {
             let ultra = candidate.isUltraFast ? " ⚡" : ""
-            parts.append(String(format: "%.0f kW%@", charger.maxPowerKw, ultra))
+            parts.append(String(format: String(localized: "%.0f kW%@"), charger.maxPowerKw, ultra))
         }
         parts.append(CarPlayMetrics.formatDistance(
             km: distanceKm(origin, charger),
@@ -88,19 +88,19 @@ enum CarPlayPointOfInterest {
         if let arrival = candidate.arrivalSoc {
             switch candidate.reach {
             case .comfortable:
-                parts.append("arrive ~\(Int(arrival))%")
+                parts.append(String(format: String(localized: "arrive ~%d%%"), Int(arrival)))
             case .tight:
-                parts.append("tight ~\(Int(arrival))%")
+                parts.append(String(format: String(localized: "tight ~%d%%"), Int(arrival)))
             case .outOfRange:
-                parts.append("out of range")
+                parts.append(String(localized: "out of range"))
             case .unknown:
-                parts.append("arrive ~\(Int(arrival))%")
+                parts.append(String(format: String(localized: "arrive ~%d%%"), Int(arrival)))
             }
         } else {
-            parts.append("plug OBD for range")
+            parts.append(String(localized: "plug OBD for range"))
         }
         if !charger.isOperational {
-            parts.append("Out of service")
+            parts.append(String(localized: "Out of service"))
         }
         return parts.joined(separator: " · ")
     }

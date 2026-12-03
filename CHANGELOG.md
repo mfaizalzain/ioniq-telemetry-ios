@@ -74,6 +74,15 @@ platforms cannot drift again.
   10 items, `CPPointOfInterestTemplate` 12 points). Over-limit content is dropped
   silently by the host, so an over-full status screen just loses rows with no error.
 
+### Added
+
+- **The car screen is localised.** Every CarPlay string — template titles, the six
+  status rows, charging rows, charger subtitles and buttons, trip/plan rows, the
+  range and occupancy alerts, and the connection labels — now goes through the String
+  Catalog instead of a hardcoded English literal, with 55 new keys translated to
+  zh-Hans. A driver with the app in Chinese was reading an English head unit. Android
+  Auto still has this gap; the same keys can drive it.
+
 ## [1.0.11] — 2026-10-30 — build 21
 
 TestFlight.

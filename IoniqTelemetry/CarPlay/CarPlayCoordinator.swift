@@ -30,24 +30,24 @@ final class CarPlayCoordinator {
     private let services: AppServices
 
     private let statusTemplate = CPInformationTemplate(
-        title: "Vehicle",
+        title: String(localized: "Vehicle"),
         layout: .twoColumn,
         items: [],
         actions: []
     )
     private let chargingTemplate = CPInformationTemplate(
-        title: "Charging",
+        title: String(localized: "Charging"),
         layout: .twoColumn,
         items: [],
         actions: []
     )
     private let chargersTemplate = CPPointOfInterestTemplate(
-        title: "Chargers",
+        title: String(localized: "Chargers"),
         pointsOfInterest: [],
         selectedIndex: NSNotFound
     )
-    private let tripsTemplate = CPListTemplate(title: "Trips", sections: [])
-    private let planTemplate = CPListTemplate(title: "My Plan", sections: [])
+    private let tripsTemplate = CPListTemplate(title: String(localized: "Trips"), sections: [])
+    private let planTemplate = CPListTemplate(title: String(localized: "My Plan"), sections: [])
 
     private var telemetry = VehicleTelemetry()
     private var connectionState: ObdConnectionState = .disconnected
@@ -221,16 +221,16 @@ final class CarPlayCoordinator {
 
         let soc = telemetry.socDisplay ?? telemetry.socBms
         var items: [CPInformationItem] = [
-            CPInformationItem(title: "Charge", detail: soc.map { String(format: "%.0f%%", $0) } ?? "—"),
-            CPInformationItem(title: "Range", detail: estimatedRangeText),
-            CPInformationItem(title: "Power", detail: format(telemetry.powerKw, "kW", decimals: 1)),
-            CPInformationItem(title: "Battery health", detail: format(telemetry.soh, "%", decimals: 0)),
-            CPInformationItem(title: "Pack temp", detail: packTempText),
-            CPInformationItem(title: "Adapter", detail: ConnectionLabel.text(for: connectionState))
+            CPInformationItem(title: String(localized: "Charge"), detail: soc.map { String(format: "%.0f%%", $0) } ?? "—"),
+            CPInformationItem(title: String(localized: "Range"), detail: estimatedRangeText),
+            CPInformationItem(title: String(localized: "Power"), detail: format(telemetry.powerKw, "kW", decimals: 1)),
+            CPInformationItem(title: String(localized: "Battery health"), detail: format(telemetry.soh, "%", decimals: 0)),
+            CPInformationItem(title: String(localized: "Pack temp"), detail: packTempText),
+            CPInformationItem(title: String(localized: "Adapter"), detail: ConnectionLabel.text(for: connectionState))
         ]
         if let live = consumptionEstimator.kwhPer100Km {
             items.append(CPInformationItem(
-                title: "Live use",
+                title: String(localized: "Live use"),
                 detail: CarPlayMetrics.formatConsumption(
                     kwhPer100Km: Double(live),
                     unitSystem: services.userPreferences.unitSystem
@@ -238,14 +238,14 @@ final class CarPlayCoordinator {
             ))
         }
         if let arrival = lastArrivalEstimate?.destination {
-            var detail = String(format: "~%.0f%%", arrival.predictedArrivalSocPercent)
+            var detail = String(format: String(localized: "~%.0f%%"), arrival.predictedArrivalSocPercent)
             if let planned = lastArrivalEstimate?.destinationPlannedSoc {
-                detail += String(format: " (plan %.0f%%)", planned)
+                detail += String(format: String(localized: " (plan %.0f%%)"), planned)
             }
-            items.append(CPInformationItem(title: "Arrive", detail: detail))
+            items.append(CPInformationItem(title: String(localized: "Arrive"), detail: detail))
         }
         if let low = lowTyres, !low.isEmpty {
-            items.append(CPInformationItem(title: "Low tyre", detail: low))
+            items.append(CPInformationItem(title: String(localized: "Low tyre"), detail: low))
         }
         // Reassigning `items` updates in place; pushing a new template would not.
         // `CPInformationTemplate` keeps the first 10 items and drops the rest
@@ -288,10 +288,15 @@ final class CarPlayCoordinator {
 
     private var lowTyres: String? {
         guard let tires = telemetry.tirePressuresKpa else { return nil }
-        let low = [("FL", tires.fl), ("FR", tires.fr), ("RL", tires.rl), ("RR", tires.rr)]
+        let low = [
+            (String(localized: "FL"), tires.fl),
+            (String(localized: "FR"), tires.fr),
+            (String(localized: "RL"), tires.rl),
+            (String(localized: "RR"), tires.rr)
+        ]
             .filter { $0.1 < 220 }
         guard !low.isEmpty else { return nil }
-        return low.map { "\($0.0) \(Int($0.1)) kPa" }.joined(separator: ", ")
+        return low.map { String(format: String(localized: "%@ %d kPa"), $0.0, Int($0.1)) }.joined(separator: ", ")
     }
 
     // MARK: - Charging
@@ -303,7 +308,7 @@ final class CarPlayCoordinator {
         )
         guard telemetry.isCharging else {
             chargingTemplate.items = [
-                CPInformationItem(title: "Status", detail: "Not charging")
+                CPInformationItem(title: String(localized: "Status"), detail: String(localized: "Not charging"))
             ]
             return
         }
@@ -311,15 +316,15 @@ final class CarPlayCoordinator {
         let soc = telemetry.socDisplay ?? telemetry.socBms
         let power = telemetry.powerKw.map { abs($0) }
         var items = [
-            CPInformationItem(title: "Status", detail: telemetry.chargeType?.rawValue ?? "Charging"),
-            CPInformationItem(title: "Charge", detail: soc.map { String(format: "%.0f%%", $0) } ?? "—"),
-            CPInformationItem(title: "Power", detail: format(power, "kW", decimals: 1))
+            CPInformationItem(title: "Status", detail: telemetry.chargeType?.rawValue ?? String(localized: "Charging")),
+            CPInformationItem(title: String(localized: "Charge"), detail: soc.map { String(format: "%.0f%%", $0) } ?? "—"),
+            CPInformationItem(title: String(localized: "Power"), detail: format(power, "kW", decimals: 1))
         ]
         // Three distinct outcomes, not "row missing": a forecast, an honest "--",
         // and the reached label. The Android screen collapsed every failure —
         // unplugged, SOC null, power ≤ 1 kW — into "Reached"/"Full", so a parked
         // car with no OBD reading claimed to be fully charged.
-        for (target, reached) in [(Float(80), "Reached"), (Float(100), "Full")] {
+        for (target, reached) in [(Float(80), String(localized: "Reached")), (Float(100), String(localized: "Full"))] {
             let label = CarPlayMetrics.chargeTimeLabel(
                 socPercent: soc,
                 powerKw: power,
@@ -329,7 +334,7 @@ final class CarPlayCoordinator {
                 reachedLabel: reached
             )
             items.append(CPInformationItem(
-                title: "To \(Int(target))%",
+                title: String(format: String(localized: "To %d%%"), Int(target)),
                 detail: label == CarPlayMetrics.chargeTimeUnknown ? "—" : label
             ))
         }
@@ -482,8 +487,11 @@ final class CarPlayCoordinator {
         let items = trips.map { trip -> CPListItem in
             let item = CPListItem(
                 text: trip.startTime.formatted(date: .abbreviated, time: .shortened),
-                detailText: "\(CarPlayMetrics.formatDistance(km: Double(trip.distanceKm), unitSystem: unitSystem))"
-                    + String(format: " · %.1f kWh", trip.energyUsedKwh)
+                detailText: String(
+                    format: String(localized: "%@ · %.1f kWh"),
+                    CarPlayMetrics.formatDistance(km: Double(trip.distanceKm), unitSystem: unitSystem),
+                    trip.energyUsedKwh
+                )
             )
             // No handler: a trip detail screen would be attention-heavy, and there
             // is nothing actionable on it while driving.
@@ -491,7 +499,7 @@ final class CarPlayCoordinator {
             return item
         }
         tripsTemplate.updateSections([
-            CPListSection(items: items.isEmpty ? [CPListItem(text: "No trips yet", detailText: nil)] : items)
+            CPListSection(items: items.isEmpty ? [CPListItem(text: String(localized: "No trips yet"), detailText: nil)] : items)
         ])
     }
 
@@ -503,7 +511,7 @@ final class CarPlayCoordinator {
             lastPlanLiveItem = nil
             lastPlanDestinationItem = nil
             lastArrivalEstimate = nil
-            let placeholder = CPListItem(text: "Plan a trip on your phone", detailText: nil)
+            let placeholder = CPListItem(text: String(localized: "Plan a trip on your phone"), detailText: nil)
             placeholder.isEnabled = false
             planTemplate.updateSections([CPListSection(items: [placeholder])])
             return
@@ -512,27 +520,27 @@ final class CarPlayCoordinator {
         // Live arrival — the estimate refreshes in place on the telemetry tick;
         // the "—" placeholder is replaced as soon as SOC, position and a
         // consumption figure all exist.
-        let liveItem = CPListItem(text: "Live arrival", detailText: "—")
+        let liveItem = CPListItem(text: String(localized: "Live arrival"), detailText: "—")
         liveItem.isEnabled = false
         lastPlanLiveItem = liveItem
         var items: [CPListItem] = [liveItem]
         for (index, stop) in plan.stops.enumerated() {
             let item = CPListItem(
                 text: "\(index + 1). \(stop.charger.name)",
-                detailText: "\(CarPlayMetrics.formatDistance(km: Double(stop.distanceFromOriginKm), unitSystem: unitSystem))"
-                    + String(
-                        format: " away · arrive %.0f%% · charge %d min · depart %.0f%%",
-                        stop.arrivalSoc,
-                        stop.chargeMinutes,
-                        stop.departureSoc
-                    )
+                detailText: String(
+                    format: String(localized: "%@ · arrive %.0f%% · charge %d min · depart %.0f%%"),
+                    CarPlayMetrics.formatDistance(km: Double(stop.distanceFromOriginKm), unitSystem: unitSystem),
+                    stop.arrivalSoc,
+                    stop.chargeMinutes,
+                    stop.departureSoc
+                )
             )
             // Same as trips: nothing actionable while driving.
             item.isEnabled = false
             items.append(item)
         }
         let destination = CPListItem(
-            text: "Destination",
+            text: String(localized: "Destination"),
             detailText: remainingDistanceText(for: plan)
         )
         destination.isEnabled = false
@@ -718,7 +726,7 @@ final class CarPlayCoordinator {
                     )
                 }
                 return NextDestination(
-                    name: "Destination",
+                    name: String(localized: "Destination"),
                     location: plan.destination,
                     distanceKm: max(plan.totalDistanceKm - alongKm, 0),
                     isStop: false
@@ -727,7 +735,7 @@ final class CarPlayCoordinator {
         }
         guard let dest = poiDestination else { return nil }
         return NextDestination(
-            name: poiDestinationName ?? "Destination",
+            name: poiDestinationName ?? String(localized: "Destination"),
             location: dest,
             distanceKm: Float(roadDistanceKm(position, dest)),
             isStop: false
@@ -748,17 +756,27 @@ final class CarPlayCoordinator {
             let chargerName = stop.charger.name
             if stop.reachesDestination {
                 lines = [
-                    "\(label) is out of reach on this charge — arrive ~\(arrival)%.",
-                    "Charge at \(chargerName): arrive ~\(Int(stop.arriveSocPercent))%, \(stop.chargeMinutes) min, then arrive at \(Int(stop.arriveDestinationSocPercent))%."
+                    String(format: String(localized: "%@ is out of reach on this charge — arrive ~%d%%."), label, arrival),
+                    String(
+                        format: String(localized: "Charge at %@: arrive ~%d%%, %d min, then arrive at %d%%."),
+                        chargerName,
+                        Int(stop.arriveSocPercent),
+                        stop.chargeMinutes,
+                        Int(stop.arriveDestinationSocPercent)
+                    )
                 ]
             } else {
                 lines = [
-                    "\(label) is out of reach — arrive ~\(arrival)%.",
-                    "Even after \(chargerName) you'd arrive at \(Int(stop.arriveDestinationSocPercent))%. Consider another stop."
+                    String(format: String(localized: "%@ is out of reach — arrive ~%d%%."), label, arrival),
+                    String(
+                        format: String(localized: "Even after %@ you'd arrive at %d%%. Consider another stop."),
+                        chargerName,
+                        Int(stop.arriveDestinationSocPercent)
+                    )
                 ]
             }
             let charger = stop.charger
-            navigateAction = CPAlertAction(title: "Navigate", style: .default, handler: { _ in
+            navigateAction = CPAlertAction(title: String(localized: "Navigate"), style: .default, handler: { _ in
                 Task { @MainActor in
                     MapsNavigation.navigate(
                         to: LatLon(lat: charger.lat, lon: charger.lon),
@@ -769,13 +787,13 @@ final class CarPlayCoordinator {
             })
         } else {
             lines = [
-                "\(label) is out of reach on this charge — arrive ~\(arrival)%.",
-                "Nothing nearby can extend your range. Charge sooner."
+                String(format: String(localized: "%@ is out of reach on this charge — arrive ~%d%%."), label, arrival),
+                String(localized: "Nothing nearby can extend your range. Charge sooner.")
             ]
         }
 
         var actions = navigateAction.map { [$0] } ?? []
-        actions.append(CPAlertAction(title: "OK", style: .cancel, handler: { [weak self] _ in
+        actions.append(CPAlertAction(title: String(localized: "OK"), style: .cancel, handler: { [weak self] _ in
             self?.interfaceController.dismissTemplate(animated: true, completion: nil)
         }))
 
@@ -916,7 +934,7 @@ final class CarPlayCoordinator {
                 nextStopName: nextStopName,
                 nextStopPlannedSoc: nextStopPlanned,
                 destinationPlannedSoc: plan.arrivalSoc,
-                destinationName: "Destination"
+                destinationName: String(localized: "Destination")
             )
         }
 
@@ -940,7 +958,7 @@ final class CarPlayCoordinator {
             nextStopName: nil,
             nextStopPlannedSoc: nil,
             destinationPlannedSoc: nil,
-            destinationName: poiDestinationName ?? "Destination"
+            destinationName: poiDestinationName ?? String(localized: "Destination")
         )
     }
 
@@ -960,21 +978,21 @@ final class CarPlayCoordinator {
         }
 
         if let nextStop = arrival.nextStop, let name = arrival.nextStopName {
-            var nextText = String(format: "~%.0f%%", nextStop.predictedArrivalSocPercent)
+            var nextText = String(format: String(localized: "~%.0f%%"), nextStop.predictedArrivalSocPercent)
             if let planned = arrival.nextStopPlannedSoc {
-                nextText += String(format: " (plan %.0f%%)", planned)
+                nextText += String(format: String(localized: " (plan %.0f%%)"), planned)
             }
-            var destText = String(format: "~%.0f%%", arrival.destination?.predictedArrivalSocPercent ?? 0)
+            var destText = String(format: String(localized: "~%.0f%%"), arrival.destination?.predictedArrivalSocPercent ?? 0)
             if let planned = arrival.destinationPlannedSoc {
-                destText += String(format: " (plan %.0f%%)", planned)
+                destText += String(format: String(localized: " (plan %.0f%%)"), planned)
             }
-            liveItem.setDetailText("\(name): \(nextText) · dest \(destText)")
+            liveItem.setDetailText(String(format: String(localized: "%@: %@ · dest %@"), name, nextText, destText))
         } else if let dest = arrival.destination {
-            var detail = String(format: "~%.0f%%", dest.predictedArrivalSocPercent)
+            var detail = String(format: String(localized: "~%.0f%%"), dest.predictedArrivalSocPercent)
             if let planned = arrival.destinationPlannedSoc {
-                detail += String(format: " (plan %.0f%%)", planned)
+                detail += String(format: String(localized: " (plan %.0f%%)"), planned)
             }
-            liveItem.setDetailText("\(arrival.destinationName): \(detail)")
+            liveItem.setDetailText(String(format: String(localized: "%@: %@"), arrival.destinationName, detail))
         } else {
             liveItem.setDetailText("—")
         }
@@ -987,7 +1005,7 @@ final class CarPlayCoordinator {
             km: km,
             unitSystem: services.userPreferences.unitSystem
         )
-        return "\(formatted) remaining"
+        return String(format: String(localized: "%@ remaining"), formatted)
     }
 
     /// Formats the distance still left on the active route. The plan's total
@@ -1051,10 +1069,14 @@ final class CarPlayCoordinator {
             )
             let alert = CPAlertTemplate(
                 titleVariants: [
-                    "Next stop is full",
-                    "\(first.charger.name) is \(distance) away and has no available connectors."
+                    String(localized: "Next stop is full"),
+                    String(
+                        format: String(localized: "%@ is %@ away and has no available connectors."),
+                        first.charger.name,
+                        distance
+                    )
                 ],
-                actions: [CPAlertAction(title: "OK", style: .default, handler: { [weak self] _ in
+                actions: [CPAlertAction(title: String(localized: "OK"), style: .default, handler: { [weak self] _ in
                     self?.interfaceController.dismissTemplate(animated: true, completion: nil)
                 })]
             )
@@ -1217,12 +1239,12 @@ private func approxDistanceKm(_ a: LatLon, _ b: LatLon) -> Double {
 enum ConnectionLabel {
     static func text(for state: ObdConnectionState) -> String {
         switch state {
-        case .connected: return "Connected"
-        case .scanning: return "Scanning"
-        case .connecting: return "Connecting"
-        case .initializing: return "Starting"
-        case .error: return "Error"
-        case .disconnected: return "Offline"
+        case .connected: return String(localized: "Connected")
+        case .scanning: return String(localized: "Scanning")
+        case .connecting: return String(localized: "Connecting")
+        case .initializing: return String(localized: "Starting")
+        case .error: return String(localized: "Error")
+        case .disconnected: return String(localized: "Offline")
         }
     }
 }
