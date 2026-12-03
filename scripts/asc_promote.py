@@ -32,7 +32,7 @@ import time
 import urllib.error
 import urllib.request
 
-BUNDLE_ID = "com.fmz.IoniqTelemetry"
+BUNDLE_ID = os.environ.get("ASC_BUNDLE_ID", "com.fmz.IoniqTelemetry")
 BASE = "https://api.appstoreconnect.apple.com/v1"
 AUDIENCE = "appstoreconnect-v1"
 # ASC's limit for a "What's New" field; the store silently refuses longer values.
@@ -92,6 +92,14 @@ def call(method: str, path: str, body: dict | None = None, tok: str | None = Non
         except json.JSONDecodeError:
             pass
         sys.exit(f"{method} {url}\nHTTP {err.code}: {detail}")
+
+
+def cmd_apps(_args) -> None:
+    """Every app this key can see — bundle id, name, id, current version state."""
+    data = call("GET", "/apps?limit=200&fields[apps]=name,bundleId")
+    for row in data.get("data", []):
+        print(f"{row['attributes'].get('bundleId')}\t{row['attributes'].get('name')}\t{row['id']}")
+    print(f"total: {len(data.get('data', []))}")
 
 
 def app_id() -> str:
@@ -531,6 +539,8 @@ def cmd_release(args) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("apps", help="list every app the key can see").set_defaults(func=cmd_apps)
 
     sub.add_parser("state", help="print versions, builds and review submissions").set_defaults(
         func=cmd_state)

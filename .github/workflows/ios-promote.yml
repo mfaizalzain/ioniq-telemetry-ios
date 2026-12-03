@@ -13,7 +13,7 @@ on:
       action:
         description: "What to do"
         type: choice
-        options: [state, detail, dump, notes, submit, release]
+        options: [apps, state, detail, dump, notes, submit, release]
         default: state
       version:
         description: "Marketing version (blank = the version still being prepared)"
@@ -21,6 +21,10 @@ on:
         default: ""
       build:
         description: "Build number for submit (blank = newest unexpired)"
+        required: false
+        default: ""
+      bundle_id:
+        description: "App bundle id (blank = com.fmz.IoniqTelemetry)"
         required: false
         default: ""
       from_version:
@@ -51,6 +55,7 @@ jobs:
       # Dispatch inputs are collaborator-only, but they still reach the script through
       # env rather than inline interpolation, so no value is ever parsed as shell.
       ACTION: ${{ github.event.inputs.action || 'state' }}
+      ASC_BUNDLE_ID: ${{ github.event.inputs.bundle_id || 'com.fmz.IoniqTelemetry' }}
       VERSION: ${{ github.event.inputs.version }}
       FROM_VERSION: ${{ github.event.inputs.from_version }}
       BUILD: ${{ github.event.inputs.build }}
@@ -75,14 +80,16 @@ jobs:
       - name: Run
         run: |
           case "$ACTION" in
-            state|detail|dump|notes|submit|release) ;;
+            apps|state|detail|dump|notes|submit|release) ;;
             *) echo "::error::unknown action '$ACTION'"; exit 1 ;;
           esac
           case "$VERSION" in *[!0-9.]*) echo "::error::version must look like 1.2.3"; exit 1 ;; esac
           case "$BUILD" in *[!0-9]*) echo "::error::build must be numeric"; exit 1 ;; esac
           EXTRA=""
           if [ "$DRY_RUN" = "true" ]; then EXTRA="--dry-run"; fi
-          if [ "$ACTION" = "state" ]; then
+          if [ "$ACTION" = "apps" ]; then
+            $PYTHON scripts/asc_promote.py apps
+          elif [ "$ACTION" = "state" ]; then
             $PYTHON scripts/asc_promote.py state
           elif [ "$ACTION" = "detail" ]; then
             $PYTHON scripts/asc_promote.py detail --version "$VERSION"
