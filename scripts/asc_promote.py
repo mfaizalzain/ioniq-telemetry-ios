@@ -205,6 +205,32 @@ def cmd_state(_args) -> None:
         print(f"reviewSubmission {s['attributes'].get('state')} id={s['id']}")
 
 
+def cmd_detail(args) -> None:
+    """What a version record carries: locales, text fields, screenshot sets."""
+    row = version(args.version)
+    a = row["attributes"]
+    print(f"version {a.get('versionString')} state={a.get('appStoreState')} "
+          f"releaseType={a.get('releaseType')} id={row['id']}")
+    locs = call(
+        "GET",
+        f"/appStoreVersions/{row['id']}/appStoreVersionLocalizations"
+        "?fields[appStoreVersionLocalizations]=locale,description,keywords,supportUrl,"
+        "marketingUrl,promotionalText,whatsNew&limit=50")
+    for loc in locs.get("data", []):
+        attrs = loc["attributes"]
+        fields = {k: (len(v) if isinstance(v, str) else 0)
+                  for k, v in attrs.items() if k != "locale"}
+        print(f"  {attrs.get('locale')}: {fields}")
+        sets = call("GET", f"/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets"
+                           "?include=appScreenshots&limit=50")
+        for st in sets.get("data", []):
+            shots = [i for i in sets.get("included", [])
+                     if i["type"] == "appScreenshots"
+                     and i["id"] in [r2.get("id") for r2 in
+                                     st.get("relationships", {}).get("appScreenshots", {}).get("data", [])]]
+            print(f"    set {st['attributes'].get('screenshotDisplayType')}: {len(shots)} shots")
+
+
 def cmd_notes(args) -> None:
     row = version(args.version)
     vid, state = row["id"], row["attributes"].get("appStoreState")
@@ -297,6 +323,10 @@ def main() -> None:
 
     sub.add_parser("state", help="print versions, builds and review submissions").set_defaults(
         func=cmd_state)
+
+    p = sub.add_parser("detail", help="print a version's locales, text fields and screenshots")
+    p.add_argument("--version", default="", help="marketing version; default = the editable one")
+    p.set_defaults(func=cmd_detail)
 
     p = sub.add_parser("notes", help="set 'What's New' from the changelog tree")
     p.add_argument("--version", default="", help="marketing version; default = the editable one")
