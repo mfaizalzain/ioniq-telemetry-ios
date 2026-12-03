@@ -23,6 +23,10 @@ on:
         description: "Build number for submit (blank = newest unexpired)"
         required: false
         default: ""
+      key_id:
+        description: "Override the API key id (diagnostic; blank = the stored secret)"
+        required: false
+        default: ""
       dry_run:
         description: "Print the plan and write nothing"
         type: choice
@@ -46,7 +50,7 @@ jobs:
       VERSION: ${{ github.event.inputs.version }}
       BUILD: ${{ github.event.inputs.build }}
       DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
-      ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+      ASC_API_KEY_ID: ${{ github.event.inputs.key_id || secrets.ASC_API_KEY_ID }}
       ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
       ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
     steps:
