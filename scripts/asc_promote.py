@@ -164,6 +164,15 @@ def build_for(number: str | None) -> dict:
 
 # --- notes -----------------------------------------------------------------
 
+def notes_from_args(args) -> dict[str, str]:
+    """Notes from --notes-text (inline, `\\n` allowed) or the changelog tree."""
+    text = getattr(args, "notes_text", "") or ""
+    if text:
+        locale = getattr(args, "notes_lang", "") or "en-US"
+        return {locale: text.replace("\\n", "\n")}
+    return read_notes(args.notes_dir)
+
+
 def read_notes(notes_dir: str) -> dict[str, str]:
     """`en-US/default.txt` (or flat `en-US.txt`) -> {locale: text}."""
     notes: dict[str, str] = {}
@@ -417,9 +426,9 @@ def cmd_release(args) -> None:
         print("  then: What's New from the changelog, attach the build, submit for review")
         return
 
-    notes = read_notes(args.notes_dir)
+    notes = notes_from_args(args)
     if not notes:
-        sys.exit(f"No <locale>/default.txt under {args.notes_dir}.")
+        sys.exit(f"No <locale>/default.txt under {args.notes_dir} and no --notes-text.")
 
     if vid is None:
         vid = call("POST", "/appStoreVersions", {
@@ -566,6 +575,9 @@ def main() -> None:
                    help="the version whose metadata/screenshots to clone, e.g. 1.0.3")
     p.add_argument("--build", default="", help="build number; default = newest unexpired")
     p.add_argument("--notes-dir", default="store_assets/changelogs")
+    p.add_argument("--notes-text", default="",
+                   help="inline What's New (use \\n for newlines); overrides --notes-dir")
+    p.add_argument("--notes-lang", default="en-US", help="locale for --notes-text")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_release)
 

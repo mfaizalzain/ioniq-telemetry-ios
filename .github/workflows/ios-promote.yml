@@ -35,6 +35,10 @@ on:
         description: "Override the API key id (diagnostic; blank = the stored secret)"
         required: false
         default: ""
+      notes_text:
+        description: "Inline What's New for another app (use \\n for newlines)"
+        required: false
+        default: ""
       dry_run:
         description: "Print the plan and write nothing"
         type: choice
@@ -59,6 +63,7 @@ jobs:
       VERSION: ${{ github.event.inputs.version }}
       FROM_VERSION: ${{ github.event.inputs.from_version }}
       BUILD: ${{ github.event.inputs.build }}
+      NOTES_TEXT: ${{ github.event.inputs.notes_text }}
       DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
       ASC_API_KEY_ID: ${{ github.event.inputs.key_id || secrets.ASC_API_KEY_ID }}
       ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
@@ -101,7 +106,7 @@ jobs:
           elif [ "$ACTION" = "release" ]; then
             $PYTHON scripts/asc_promote.py release --version "$VERSION" \
               --from-version "$FROM_VERSION" --build "$BUILD" \
-              --notes-dir store_assets/changelogs $EXTRA
+              --notes-dir store_assets/changelogs --notes-text "$NOTES_TEXT" $EXTRA
           else
             $PYTHON scripts/asc_promote.py submit --version "$VERSION" --build "$BUILD" $EXTRA
           fi
