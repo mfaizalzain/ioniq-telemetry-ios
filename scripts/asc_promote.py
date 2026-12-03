@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -317,6 +318,178 @@ def cmd_submit(args) -> None:
     print(f"verified: version {after.get('versionString')} state={after.get('appStoreState')}")
 
 
+# --- release: create a version record and submit it -------------------------
+
+def _screenshot_bytes(shot: dict, tok: str) -> bytes:
+    """Download an existing screenshot through its template URL."""
+    asset = shot["attributes"].get("imageAsset") or {}
+    template = asset.get("templateUrl")
+    if not template:
+        sys.exit(f"screenshot {shot['id']} has no imageAsset.templateUrl")
+    url = template.replace("{w}", str(asset.get("width", 0))).replace("{h}", str(asset.get("height", 0)))
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", f"Bearer {tok}")
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        return resp.read()
+
+
+def _upload_screenshot(loc_id: str, shot: dict, data: bytes, tok: str) -> None:
+    """POST the reservation, PUT the bytes, then PATCH uploaded=true."""
+    created = call("POST", "/appScreenshots", {
+        "data": {"type": "appScreenshots",
+                 "attributes": {"fileName": shot["attributes"]["fileName"], "fileSize": len(data)},
+                 "relationships": {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": loc_id}}}}
+    }, tok)["data"]
+    for op in created["attributes"].get("uploadOperations", []):
+        chunk = data[op.get("offset", 0): op.get("offset", 0) + op["length"]]
+        req = urllib.request.Request(op["url"], data=chunk, method=op.get("method", "PUT"))
+        for h in op.get("requestHeaders", []):
+            req.add_header(h["name"], h["value"])
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            resp.read()
+    checksum = hashlib.md5(data).hexdigest()
+    call("PATCH", f"/appScreenshots/{created['id']}", {
+        "data": {"type": "appScreenshots", "id": created["id"],
+                 "attributes": {"uploaded": True, "sourceFileChecksum": checksum}}
+    }, tok)
+
+
+def cmd_release(args) -> None:
+    """Create a version record cloned from an older one, then attach + submit.
+
+    An App Store version is not created by uploading a build: the record, its
+    localizations, its screenshots and its review contact details all have to
+    exist before a build can be submitted against it.
+    """
+    tok = token()
+    aid = app_id()
+    src = version(args.from_version)
+    src_id = src["id"]
+    src_name = src["attributes"].get("versionString")
+    target = args.version
+    print(f"cloning {src_name} -> {target} (app {aid})")
+
+    existing = None
+    for row in call("GET", f"/apps/{aid}/appStoreVersions?filter[platform]=IOS&limit=20",
+                    tok=tok)["data"]:
+        if row["attributes"].get("versionString") == target:
+            existing = row
+    if existing:
+        print(f"version {target} already exists: state={existing['attributes'].get('appStoreState')}")
+        vid = existing["id"]
+    else:
+        vid = None
+
+    if args.dry_run:
+        detail = call("GET", f"/appStoreVersionLocalizations?filter[appStoreVersion]={src_id}"
+                             "&fields[appStoreVersionLocalizations]=locale&limit=50", tok=tok)["data"]
+        print(f"DRY RUN — would create version {target} with {len(detail)} localization(s): "
+              f"{[d['attributes']['locale'] for d in detail]}")
+        for d in detail:
+            sets = call("GET", f"/appStoreVersionLocalizations/{d['id']}/appScreenshotSets"
+                               "?include=appScreenshots&limit=50", tok=tok)
+            for st in sets.get("data", []):
+                shots = [i for i in sets.get("included", []) if i["type"] == "appScreenshots"]
+                print(f"  {d['attributes']['locale']}: would copy {len(shots)} screenshots "
+                      f"of type {st['attributes'].get('screenshotDisplayType')}")
+        print("  then: What's New from the changelog, attach the build, submit for review")
+        return
+
+    notes = read_notes(args.notes_dir)
+    if not notes:
+        sys.exit(f"No <locale>/default.txt under {args.notes_dir}.")
+
+    if vid is None:
+        created = call("POST", "/appStoreVersions", {
+            "data": {"type": "appStoreVersions",
+                     "attributes": {"platform": "IOS", "versionString": target,
+                                    "releaseType": "AFTER_APPROVAL"},
+                     "relationships": {"app": {"data": {"type": "apps", "id": aid}}}}
+        }, tok)["data"]
+        vid = created["id"]
+        print(f"created version {target} id={vid}")
+
+        src_locs = call("GET", f"/appStoreVersionLocalizations?filter[appStoreVersion]={src_id}"
+                               "&fields[appStoreVersionLocalizations]=locale,description,keywords,"
+                               "supportUrl,marketingUrl,promotionalText&limit=50", tok=tok)["data"]
+        for loc in src_locs:
+            attrs = {k: v for k, v in loc["attributes"].items() if k != "locale"}
+            new_loc = call("POST", "/appStoreVersionLocalizations", {
+                "data": {"type": "appStoreVersionLocalizations",
+                         "attributes": {"locale": loc["attributes"]["locale"], **attrs},
+                         "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions",
+                                                                       "id": vid}}}}
+            }, tok)["data"]
+            print(f"  localization {loc['attributes']['locale']} created")
+
+            sets = call("GET", f"/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets"
+                               "?include=appScreenshots&limit=50", tok=tok)
+            for st in sets.get("data", []):
+                dtype = st["attributes"].get("screenshotDisplayType")
+                new_set = call("POST", "/appScreenshotSets", {
+                    "data": {"type": "appScreenshotSets", "attributes": {"screenshotDisplayType": dtype},
+                             "relationships": {"appStoreVersionLocalization":
+                                               {"data": {"type": "appStoreVersionLocalizations",
+                                                         "id": new_loc["id"]}}}}
+                }, tok)["data"]
+                shots = [i for i in sets.get("included", []) if i["type"] == "appScreenshots"]
+                for shot in shots:
+                    _upload_screenshot(new_set["id"], shot, _screenshot_bytes(shot, tok), tok)
+                print(f"  {dtype}: copied {len(shots)} screenshots")
+
+        # Review contact details are required before Apple will accept a submission.
+        src_detail = call("GET", f"/appStoreVersions/{src_id}/appStoreReviewDetail", tok=tok).get("data")
+        if src_detail:
+            attrs = {k: v for k, v in src_detail["attributes"].items()
+                     if k not in {"demoAccountPassword"} and v not in (None, "")}
+            payload = {"data": {"type": "appStoreReviewDetails", "attributes": attrs,
+                                "relationships": {"appStoreVersion":
+                                                  {"data": {"type": "appStoreVersions", "id": vid}}}}}
+            try:
+                call("POST", "/appStoreReviewDetails", payload, tok)
+                print("  review contact details copied")
+            except SystemExit as err:
+                print(f"::warning::review details not copied ({err})")
+
+    # What's New, build, submit — the same three steps as `notes` + `submit`.
+    for loc in localizations(vid):
+        locale = loc["attributes"]["locale"]
+        if locale not in notes:
+            print(f"::warning::no notes for {locale}; leaving its current text")
+            continue
+        call("PATCH", f"/appStoreVersionLocalizations/{loc['id']}", {
+            "data": {"type": "appStoreVersionLocalizations", "id": loc["id"],
+                     "attributes": {"whatsNew": notes[locale]}}
+        }, tok)
+        print(f"set {locale} whatsNew ({len(notes[locale])} chars)")
+
+    build = build_for(args.build)
+    if build["attributes"].get("processingState") != "VALID":
+        sys.exit(f"build {build['attributes'].get('version')} is not VALID yet")
+    call("PATCH", f"/appStoreVersions/{vid}/relationships/build",
+         {"data": {"type": "builds", "id": build["id"]}}, tok)
+    print(f"attached build {build['attributes'].get('version')}")
+
+    sub = call("POST", "/reviewSubmissions", {
+        "data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"},
+                 "relationships": {"app": {"data": {"type": "apps", "id": aid}}}}
+    }, tok)["data"]
+    call("POST", "/reviewSubmissionItems", {
+        "data": {"type": "reviewSubmissionItems",
+                 "relationships": {
+                     "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub["id"]}},
+                     "appStoreVersion": {"data": {"type": "appStoreVersions", "id": vid}}}}
+    }, tok)
+    call("PATCH", f"/reviewSubmissions/{sub['id']}", {
+        "data": {"type": "reviewSubmissions", "id": sub["id"], "attributes": {"submitted": True}}
+    }, tok)
+    print(f"submitted reviewSubmission {sub['id']} for {target}")
+
+    after = version(target)["attributes"]
+    print(f"verified: {after.get('versionString')} state={after.get('appStoreState')} "
+          f"releaseType={after.get('releaseType')}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -333,6 +506,16 @@ def main() -> None:
     p.add_argument("--notes-dir", default="store_assets/changelogs")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_notes)
+
+    p = sub.add_parser("release",
+                       help="create a version cloned from an older one, attach a build, submit")
+    p.add_argument("--version", required=True, help="the version to create, e.g. 1.0.12")
+    p.add_argument("--from-version", required=True,
+                   help="the version whose metadata/screenshots to clone, e.g. 1.0.3")
+    p.add_argument("--build", default="", help="build number; default = newest unexpired")
+    p.add_argument("--notes-dir", default="store_assets/changelogs")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_release)
 
     p = sub.add_parser("submit", help="attach a build and submit the version for review")
     p.add_argument("--version", default="", help="marketing version; default = the editable one")

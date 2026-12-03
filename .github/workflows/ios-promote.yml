@@ -13,7 +13,7 @@ on:
       action:
         description: "What to do"
         type: choice
-        options: [state, detail, notes, submit]
+        options: [state, detail, notes, submit, release]
         default: state
       version:
         description: "Marketing version (blank = the version still being prepared)"
@@ -21,6 +21,10 @@ on:
         default: ""
       build:
         description: "Build number for submit (blank = newest unexpired)"
+        required: false
+        default: ""
+      from_version:
+        description: "Source version to clone metadata/screenshots from (release only)"
         required: false
         default: ""
       key_id:
@@ -48,6 +52,7 @@ jobs:
       # env rather than inline interpolation, so no value is ever parsed as shell.
       ACTION: ${{ github.event.inputs.action || 'state' }}
       VERSION: ${{ github.event.inputs.version }}
+      FROM_VERSION: ${{ github.event.inputs.from_version }}
       BUILD: ${{ github.event.inputs.build }}
       DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
       ASC_API_KEY_ID: ${{ github.event.inputs.key_id || secrets.ASC_API_KEY_ID }}
@@ -70,7 +75,7 @@ jobs:
       - name: Run
         run: |
           case "$ACTION" in
-            state|detail|notes|submit) ;;
+            state|detail|notes|submit|release) ;;
             *) echo "::error::unknown action '$ACTION'"; exit 1 ;;
           esac
           case "$VERSION" in *[!0-9.]*) echo "::error::version must look like 1.2.3"; exit 1 ;; esac
@@ -83,6 +88,10 @@ jobs:
             $PYTHON scripts/asc_promote.py detail --version "$VERSION"
           elif [ "$ACTION" = "notes" ]; then
             $PYTHON scripts/asc_promote.py notes --version "$VERSION" \
+              --notes-dir store_assets/changelogs $EXTRA
+          elif [ "$ACTION" = "release" ]; then
+            $PYTHON scripts/asc_promote.py release --version "$VERSION" \
+              --from-version "$FROM_VERSION" --build "$BUILD" \
               --notes-dir store_assets/changelogs $EXTRA
           else
             $PYTHON scripts/asc_promote.py submit --version "$VERSION" --build "$BUILD" $EXTRA
