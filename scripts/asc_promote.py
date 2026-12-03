@@ -232,6 +232,19 @@ def cmd_detail(args) -> None:
             print(f"    set {st['attributes'].get('screenshotDisplayType')}: {len(shots)} shots")
 
 
+def cmd_dump(args) -> None:
+    """Print a version's localization text in full, for translating or diffing."""
+    row = version(args.version)
+    print(f"version {row['attributes'].get('versionString')} id={row['id']}")
+    for loc in localizations(row["id"]):
+        print(f"=== {loc['attributes']['locale']} ===")
+        for key in ("description", "keywords", "promotionalText", "supportUrl", "marketingUrl", "whatsNew"):
+            value = loc["attributes"].get(key) or ""
+            print(f"--- {key} ({len(value)} chars) ---")
+            print(value)
+            print(f"--- end {key} ---")
+
+
 def cmd_notes(args) -> None:
     row = version(args.version)
     vid, state = row["id"], row["attributes"].get("appStoreState")
@@ -525,6 +538,10 @@ def main() -> None:
     p = sub.add_parser("detail", help="print a version's locales, text fields and screenshots")
     p.add_argument("--version", default="", help="marketing version; default = the editable one")
     p.set_defaults(func=cmd_detail)
+
+    p = sub.add_parser("dump", help="print every localization's text in full")
+    p.add_argument("--version", default="", help="marketing version; default = the editable one")
+    p.set_defaults(func=cmd_dump)
 
     p = sub.add_parser("notes", help="set 'What's New' from the changelog tree")
     p.add_argument("--version", default="", help="marketing version; default = the editable one")
