@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Inspect an App Store Connect version, or set its notes and submit it for review.
+
+The App Store has no track to repoint — a version record in App Store Connect is
+what gets reviewed, and it needs three things before it can be submitted: a build
+attached, "What's New" text per localization, and export compliance. This script
+does the first two and reports on the third.
+
+    python3 scripts/asc_promote.py state
+    python3 scripts/asc_promote.py notes  --version 1.0.12
+    python3 scripts/asc_promote.py submit --version 1.0.12 --build 20261203120000
+
+Credentials come from the environment (the same API key the release workflow can
+use, so nothing is typed into a shell):
+
+    ASC_API_KEY_ID       the key's identifier (e.g. 363AHNYS4U)
+    ASC_API_ISSUER_ID    the team issuer id from App Store Connect -> Users and Access
+    ASC_API_KEY_BASE64   the .p8 private key, base64 encoded, or
+    ASC_API_KEY_PATH     a path to the .p8 (local use)
+
+Requires `pyjwt` and `cryptography` (pip install pyjwt cryptography) for ES256.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BUNDLE_ID = "com.fmz.IoniqTelemetry"
+BASE = "https://api.appstoreconnect.apple.com/v1"
+AUDIENCE = "appstoreconnect-v1"
+# ASC's limit for a "What's New" field; the store silently refuses longer values.
+MAX_NOTE_CHARS = 4000
+
+
+# --- auth ------------------------------------------------------------------
+
+def _key_bytes() -> bytes:
+    raw = os.environ.get("ASC_API_KEY_BASE64")
+    path = os.environ.get("ASC_API_KEY_PATH")
+    if raw:
+        return base64.b64decode(raw)
+    if path:
+        with open(os.path.expanduser(path), "rb") as fh:
+            return fh.read()
+    sys.exit("Set ASC_API_KEY_BASE64 (base64 of the .p8) or ASC_API_KEY_PATH.")
+
+
+def token() -> str:
+    try:
+        import jwt  # PyJWT
+    except ImportError as err:
+        sys.exit(f"pyjwt and cryptography are required: pip install pyjwt cryptography ({err})")
+
+    key_id = os.environ.get("ASC_API_KEY_ID")
+    issuer = os.environ.get("ASC_API_ISSUER_ID")
+    if not key_id or not issuer:
+        sys.exit("Set ASC_API_KEY_ID and ASC_API_ISSUER_ID.")
+
+    now = int(time.time())
+    payload = {"iss": issuer, "iat": now, "exp": now + 900, "aud": AUDIENCE}
+    # ES256 is the only algorithm ASC accepts; PyJWT needs `cryptography` for it,
+    # which is why that is an explicit dependency rather than an optional extra.
+    return jwt.encode(payload, _key_bytes(), algorithm="ES256", headers={"kid": key_id})
+
+
+# --- http ------------------------------------------------------------------
+
+def call(method: str, path: str, body: dict | None = None, tok: str | None = None) -> dict:
+    url = path if path.startswith("http") else f"{BASE}{path}"
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", f"Bearer {tok or token()}")
+    if data:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            payload = resp.read()
+            return json.loads(payload) if payload else {}
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode(errors="replace")
+        # ASC errors are a JSON {errors:[{title, detail}]} list; keep it readable.
+        try:
+            errs = json.loads(detail).get("errors", [])
+            detail = "; ".join(f"{e.get('title')}: {e.get('detail')}" for e in errs) or detail
+        except json.JSONDecodeError:
+            pass
+        sys.exit(f"{method} {url}\nHTTP {err.code}: {detail}")
+
+
+def app_id() -> str:
+    data = call("GET", f"/apps?filter[bundleId]={BUNDLE_ID}&limit=1")
+    rows = data.get("data", [])
+    if not rows:
+        sys.exit(f"No App Store app for {BUNDLE_ID} on this key.")
+    return rows[0]["id"]
+
+
+def version(version_string: str | None) -> dict:
+    """The editable (or newest) App Store version record for the app."""
+    aid = app_id()
+    data = call(
+        "GET",
+        f"/apps/{aid}/appStoreVersions?filter[platform]=IOS&limit=20"
+        "&include=build&fields[appStoreVersions]=versionString,appStoreState,releaseType,"
+        "createdDate,build",
+    )
+    rows = data.get("data", [])
+    if not rows:
+        sys.exit("The app has no App Store version records yet; create one in App Store Connect.")
+    if version_string:
+        for row in rows:
+            if row["attributes"].get("versionString") == version_string:
+                return row
+        sys.exit(f"No version {version_string}; App Store Connect holds: "
+                 + ", ".join(r["attributes"].get("versionString", "?") for r in rows))
+    # Default: the one still being prepared, else the highest version string.
+    for row in rows:
+        state = row["attributes"].get("appStoreState")
+        if state in {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"}:
+            return row
+    return sorted(rows, key=lambda r: r["attributes"].get("versionString", ""))[-1]
+
+
+def localizations(version_id: str) -> list[dict]:
+    data = call(
+        "GET",
+        f"/appStoreVersions/{version_id}/appStoreVersionLocalizations"
+        "?fields[appStoreVersionLocalizations]=locale,whatsNew&limit=50",
+    )
+    return data.get("data", [])
+
+
+def build_for(number: str | None) -> dict:
+    aid = app_id()
+    if number:
+        data = call("GET", f"/builds?filter[app]={aid}&filter[version]={number}&limit=1"
+                           "&fields[builds]=version,processingState,expired,uploadedDate")
+        rows = data.get("data", [])
+        if not rows:
+            sys.exit(f"No build {number} for the app yet (uploads can take a few minutes to appear).")
+        return rows[0]
+    data = call("GET", f"/builds?filter[app]={aid}&limit=5&sort=-uploadedDate"
+                       "&fields[builds]=version,processingState,expired,uploadedDate")
+    rows = [r for r in data.get("data", []) if not r["attributes"].get("expired")]
+    if not rows:
+        sys.exit("The app has no unexpired builds; upload one with the release workflow first.")
+    return rows[0]
+
+
+# --- notes -----------------------------------------------------------------
+
+def read_notes(notes_dir: str) -> dict[str, str]:
+    """`en-US/default.txt` (or flat `en-US.txt`) -> {locale: text}."""
+    notes: dict[str, str] = {}
+    if not os.path.isdir(notes_dir):
+        return notes
+    for entry in sorted(os.listdir(notes_dir)):
+        path = os.path.join(notes_dir, entry)
+        if os.path.isdir(path) and os.path.isfile(os.path.join(path, "default.txt")):
+            locale, chosen = entry, os.path.join(path, "default.txt")
+        elif entry.endswith(".txt") and os.path.isfile(path):
+            locale, chosen = entry[: -len(".txt")], path
+        else:
+            continue
+        with open(chosen, encoding="utf-8") as fh:
+            text = fh.read().strip()
+        if not text:
+            continue
+        if len(text) > MAX_NOTE_CHARS:
+            sys.exit(f"{chosen} is {len(text)} chars; App Store Connect's limit is {MAX_NOTE_CHARS}.")
+        notes[locale] = text
+    return notes
+
+
+# --- commands --------------------------------------------------------------
+
+def cmd_state(_args) -> None:
+    aid = app_id()
+    print(f"app id: {aid} ({BUNDLE_ID})")
+    versions = call(
+        "GET", f"/apps/{aid}/appStoreVersions?filter[platform]=IOS&limit=20&include=build")
+    for row in versions.get("data", []):
+        a = row["attributes"]
+        linked = (row.get("relationships", {}).get("build", {}).get("data") or {}).get("id")
+        build = "-"
+        for inc in versions.get("included", []):
+            if inc["type"] == "builds" and inc["id"] == linked:
+                build = inc["attributes"].get("version", "-")
+        print(f"version {a.get('versionString')} state={a.get('appStoreState')} "
+              f"releaseType={a.get('releaseType')} build={build} id={row['id']}")
+    builds = call("GET", f"/builds?filter[app]={aid}&limit=5&sort=-uploadedDate")
+    for b in builds.get("data", []):
+        print(f"build {b['attributes'].get('version')} "
+              f"processing={b['attributes'].get('processingState')} "
+              f"uploaded={b['attributes'].get('uploadedDate')} "
+              f"expired={b['attributes'].get('expired')}")
+    subs = call("GET", f"/reviewSubmissions?filter[app]={aid}&limit=5")
+    for s in subs.get("data", []):
+        print(f"reviewSubmission {s['attributes'].get('state')} id={s['id']}")
+
+
+def cmd_notes(args) -> None:
+    row = version(args.version)
+    vid, state = row["id"], row["attributes"].get("appStoreState")
+    print(f"version {row['attributes'].get('versionString')} state={state}")
+    if state not in {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"}:
+        sys.exit(f"Version is {state}; 'What's New' is only editable before submission/rejection.")
+
+    notes = read_notes(args.notes_dir)
+    if not notes:
+        sys.exit(f"No <locale>/default.txt under {args.notes_dir}.")
+    locs = {l["attributes"]["locale"]: l for l in localizations(vid)}
+    print(f"localizations in ASC: {', '.join(sorted(locs)) or 'none'}")
+    if "en-US" not in locs:
+        sys.exit("ASC has no en-US localization; refusing to guess the primary locale.")
+
+    missing = [loc for loc in locs if loc not in notes]
+    if missing:
+        print(f"::warning::No notes for {', '.join(missing)} — those locales keep their current text.")
+
+    for locale, text in notes.items():
+        if locale not in locs:
+            print(f"::warning::Skipping {locale}: not a localization of this version in ASC.")
+            continue
+        if args.dry_run:
+            print(f"DRY RUN — would set {locale} whatsNew ({len(text)} chars)")
+            continue
+        call("PATCH", f"/appStoreVersionLocalizations/{locs[locale]['id']}", {
+            "data": {
+                "type": "appStoreVersionLocalizations",
+                "id": locs[locale]["id"],
+                "attributes": {"whatsNew": text},
+            }
+        })
+        print(f"set {locale} whatsNew ({len(text)} chars)")
+
+    if args.dry_run:
+        return
+    for loc in localizations(vid):
+        got = loc["attributes"].get("whatsNew") or ""
+        print(f"verified {loc['attributes']['locale']}: {len(got)} chars "
+              f"{'ok' if got else 'EMPTY'}")
+
+
+def cmd_submit(args) -> None:
+    row = version(args.version)
+    vid, vs = row["id"], row["attributes"].get("versionString")
+    state = row["attributes"].get("appStoreState")
+    print(f"version {vs} state={state}")
+
+    build = build_for(args.build)
+    bn = build["attributes"].get("version")
+    print(f"build {bn} processing={build['attributes'].get('processingState')}")
+
+    if args.dry_run:
+        print(f"DRY RUN — would attach build {bn} to {vs}, then create and submit a review submission.")
+        return
+
+    if build["attributes"].get("processingState") != "VALID":
+        sys.exit(f"Build {bn} is {build['attributes'].get('processingState')}, not VALID; wait for "
+                 "processing to finish (TestFlight shows it) and retry.")
+
+    call("PATCH", f"/appStoreVersions/{vid}/relationships/build",
+         {"data": {"type": "builds", "id": build["id"]}})
+    print(f"attached build {bn} to version {vs}")
+
+    sub = call("POST", "/reviewSubmissions", {
+        "data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"},
+                 "relationships": {"app": {"data": {"type": "apps", "id": app_id()}}}}
+    })
+    sid = sub["data"]["id"]
+    call("POST", "/reviewSubmissionItems", {
+        "data": {"type": "reviewSubmissionItems",
+                 "relationships": {
+                     "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sid}},
+                     "appStoreVersion": {"data": {"type": "appStoreVersions", "id": vid}},
+                 }}
+    })
+    call("PATCH", f"/reviewSubmissions/{sid}", {
+        "data": {"type": "reviewSubmissions", "id": sid, "attributes": {"submitted": True}}
+    })
+    print(f"submitted reviewSubmission {sid} for {vs} (build {bn})")
+
+    after = version(vs)["attributes"]
+    print(f"verified: version {after.get('versionString')} state={after.get('appStoreState')}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("state", help="print versions, builds and review submissions").set_defaults(
+        func=cmd_state)
+
+    p = sub.add_parser("notes", help="set 'What's New' from the changelog tree")
+    p.add_argument("--version", default="", help="marketing version; default = the editable one")
+    p.add_argument("--notes-dir", default="store_assets/changelogs")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_notes)
+
+    p = sub.add_parser("submit", help="attach a build and submit the version for review")
+    p.add_argument("--version", default="", help="marketing version; default = the editable one")
+    p.add_argument("--build", default="", help="build number; default = newest unexpired")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_submit)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

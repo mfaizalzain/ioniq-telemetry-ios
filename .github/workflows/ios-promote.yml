@@ -1,0 +1,87 @@
+name: App Store promote
+
+# Drives the last, manual part of an iOS release: attach a TestFlight build to the
+# App Store version, set "What's New" from store_assets/changelogs/<locale>/default.txt,
+# and submit the version for review. Uploading to TestFlight (ios-release.yml) does
+# none of that — a build can sit in TestFlight for weeks with the store page untouched.
+#
+# Run with dry_run=true first: it prints every version record, build and review
+# submission and writes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to do"
+        type: choice
+        options: [state, notes, submit]
+        default: state
+      version:
+        description: "Marketing version (blank = the version still being prepared)"
+        required: false
+        default: ""
+      build:
+        description: "Build number for submit (blank = newest unexpired)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Print the plan and write nothing"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
+
+concurrency:
+  group: asc-promote
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    env:
+      # Dispatch inputs are collaborator-only, but they still reach the script through
+      # env rather than inline interpolation, so no value is ever parsed as shell.
+      ACTION: ${{ github.event.inputs.action || 'state' }}
+      VERSION: ${{ github.event.inputs.version }}
+      BUILD: ${{ github.event.inputs.build }}
+      DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
+      ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+      ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+      ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install App Store Connect client dependency
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check pyjwt cryptography
+          .venv/bin/python -c "import jwt, cryptography; print('asc client ready')"
+          echo "PYTHON=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Run
+        run: |
+          case "$ACTION" in
+            state|notes|submit) ;;
+            *) echo "::error::unknown action '$ACTION'"; exit 1 ;;
+          esac
+          case "$VERSION" in *[!0-9.]*) echo "::error::version must look like 1.2.3"; exit 1 ;; esac
+          case "$BUILD" in *[!0-9]*) echo "::error::build must be numeric"; exit 1 ;; esac
+          EXTRA=""
+          if [ "$DRY_RUN" = "true" ]; then EXTRA="--dry-run"; fi
+          if [ "$ACTION" = "state" ]; then
+            $PYTHON scripts/asc_promote.py state
+          elif [ "$ACTION" = "notes" ]; then
+            $PYTHON scripts/asc_promote.py notes --version "$VERSION" \
+              --notes-dir store_assets/changelogs $EXTRA
+          else
+            $PYTHON scripts/asc_promote.py submit --version "$VERSION" --build "$BUILD" $EXTRA
+          fi
+
+      - name: State after
+        if: ${{ github.event.inputs.action != 'state' && github.event.inputs.dry_run != 'true' }}
+        run: $PYTHON scripts/asc_promote.py state
