@@ -359,38 +359,40 @@ def cmd_release(args) -> None:
 
     An App Store version is not created by uploading a build: the record, its
     localizations, its screenshots and its review contact details all have to
-    exist before a build can be submitted against it.
+    exist before a build can be submitted against it. Every step is idempotent —
+    a half-built version from a failed run is completed rather than duplicated.
+
+    Note ASC creates the primary locale's localization with the version, so the
+    clone PATCHes it instead of POSTing a duplicate (which 409s).
     """
     tok = token()
     aid = app_id()
-    src = version(args.from_version)
-    src_id = src["id"]
-    src_name = src["attributes"].get("versionString")
+    src_version = version(args.from_version)
+    src_id = src_version["id"]
     target = args.version
-    print(f"cloning {src_name} -> {target} (app {aid})")
+    print(f"cloning {src_version['attributes'].get('versionString')} -> {target}")
 
-    existing = None
+    vid = None
     for row in call("GET", f"/apps/{aid}/appStoreVersions?filter[platform]=IOS&limit=20",
                     tok=tok)["data"]:
         if row["attributes"].get("versionString") == target:
-            existing = row
-    if existing:
-        print(f"version {target} already exists: state={existing['attributes'].get('appStoreState')}")
-        vid = existing["id"]
-    else:
-        vid = None
+            vid = row["id"]
+            print(f"version {target} exists: state={row['attributes'].get('appStoreState')} id={vid}")
+
+    src_locs = localizations(src_id)
+    src_sets: dict[str, tuple[dict, list[dict]]] = {}
+    for loc in src_locs:
+        sets = call("GET", f"/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets"
+                           "?include=appScreenshots&limit=50", tok=tok)
+        for st in sets.get("data", []):
+            src_sets[f"{loc['attributes']['locale']}|{st['attributes'].get('screenshotDisplayType')}"] = (
+                st, [i for i in sets.get("included", []) if i["type"] == "appScreenshots"])
 
     if args.dry_run:
-        detail = localizations(src_id)
-        print(f"DRY RUN — would create version {target} with {len(detail)} localization(s): "
-              f"{[d['attributes']['locale'] for d in detail]}")
-        for d in detail:
-            sets = call("GET", f"/appStoreVersionLocalizations/{d['id']}/appScreenshotSets"
-                               "?include=appScreenshots&limit=50", tok=tok)
-            for st in sets.get("data", []):
-                shots = [i for i in sets.get("included", []) if i["type"] == "appScreenshots"]
-                print(f"  {d['attributes']['locale']}: would copy {len(shots)} screenshots "
-                      f"of type {st['attributes'].get('screenshotDisplayType')}")
+        print(f"DRY RUN — version {target}: {len(src_locs)} localization(s) "
+              f"{[l['attributes']['locale'] for l in src_locs]}")
+        for key, (st, shots) in src_sets.items():
+            print(f"  would copy {len(shots)} screenshots of {st['attributes'].get('screenshotDisplayType')}")
         print("  then: What's New from the changelog, attach the build, submit for review")
         return
 
@@ -399,56 +401,77 @@ def cmd_release(args) -> None:
         sys.exit(f"No <locale>/default.txt under {args.notes_dir}.")
 
     if vid is None:
-        created = call("POST", "/appStoreVersions", {
+        vid = call("POST", "/appStoreVersions", {
             "data": {"type": "appStoreVersions",
                      "attributes": {"platform": "IOS", "versionString": target,
                                     "releaseType": "AFTER_APPROVAL"},
                      "relationships": {"app": {"data": {"type": "apps", "id": aid}}}}
-        }, tok)["data"]
-        vid = created["id"]
+        }, tok)["data"]["id"]
         print(f"created version {target} id={vid}")
 
-        for loc in localizations(src_id):
-            attrs = {k: v for k, v in loc["attributes"].items()
-                     if k not in {"locale", "whatsNew"} and v not in (None, "")}
-            new_loc = call("POST", "/appStoreVersionLocalizations", {
+    target_locs = {l["attributes"]["locale"]: l for l in localizations(vid)}
+    for loc in src_locs:
+        locale = loc["attributes"]["locale"]
+        attrs = {k: v for k, v in loc["attributes"].items()
+                 if k not in {"locale", "whatsNew"} and v not in (None, "")}
+        if locale in target_locs:
+            tgt = target_locs[locale]
+            call("PATCH", f"/appStoreVersionLocalizations/{tgt['id']}", {
+                "data": {"type": "appStoreVersionLocalizations", "id": tgt["id"], "attributes": attrs}
+            }, tok)
+            print(f"  localization {locale}: text fields copied into the existing record")
+        else:
+            tgt = call("POST", "/appStoreVersionLocalizations", {
                 "data": {"type": "appStoreVersionLocalizations",
-                         "attributes": {"locale": loc["attributes"]["locale"], **attrs},
-                         "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions",
-                                                                       "id": vid}}}}
+                         "attributes": {"locale": locale, **attrs},
+                         "relationships": {"appStoreVersion":
+                                           {"data": {"type": "appStoreVersions", "id": vid}}}}
             }, tok)["data"]
-            print(f"  localization {loc['attributes']['locale']} created")
+            print(f"  localization {locale}: created")
 
-            sets = call("GET", f"/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets"
-                               "?include=appScreenshots&limit=50", tok=tok)
-            for st in sets.get("data", []):
-                dtype = st["attributes"].get("screenshotDisplayType")
-                new_set = call("POST", "/appScreenshotSets", {
+        have = call("GET", f"/appStoreVersionLocalizations/{tgt['id']}/appScreenshotSets"
+                           "?include=appScreenshots&limit=50", tok=tok)
+        have_by_type = {st["attributes"].get("screenshotDisplayType"): st for st in have.get("data", [])}
+        for key, (st, shots) in src_sets.items():
+            set_locale, dtype = key.split("|", 1)
+            if set_locale != locale:
+                continue
+            existing = have_by_type.get(dtype)
+            if existing:
+                count = len([i for i in have.get("included", []) if i["type"] == "appScreenshots"])
+                if count >= len(shots):
+                    print(f"  {dtype}: {count} screenshots already present, skipping")
+                    continue
+                set_id = existing["id"]
+            else:
+                set_id = call("POST", "/appScreenshotSets", {
                     "data": {"type": "appScreenshotSets", "attributes": {"screenshotDisplayType": dtype},
                              "relationships": {"appStoreVersionLocalization":
                                                {"data": {"type": "appStoreVersionLocalizations",
-                                                         "id": new_loc["id"]}}}}
-                }, tok)["data"]
-                shots = [i for i in sets.get("included", []) if i["type"] == "appScreenshots"]
-                for shot in shots:
-                    _upload_screenshot(new_set["id"], shot, _screenshot_bytes(shot, tok), tok)
-                print(f"  {dtype}: copied {len(shots)} screenshots")
+                                                         "id": tgt["id"]}}}}
+                }, tok)["data"]["id"]
+            for shot in shots:
+                _upload_screenshot(set_id, shot, _screenshot_bytes(shot, tok), tok)
+            print(f"  {dtype}: copied {len(shots)} screenshots")
 
-        # Review contact details are required before Apple will accept a submission.
+    existing_detail = call("GET", f"/appStoreVersions/{vid}/appStoreReviewDetail", tok=tok).get("data")
+    if existing_detail:
+        print("  review contact details already present")
+    else:
         src_detail = call("GET", f"/appStoreVersions/{src_id}/appStoreReviewDetail", tok=tok).get("data")
         if src_detail:
             attrs = {k: v for k, v in src_detail["attributes"].items()
-                     if k not in {"demoAccountPassword"} and v not in (None, "")}
-            payload = {"data": {"type": "appStoreReviewDetails", "attributes": attrs,
-                                "relationships": {"appStoreVersion":
-                                                  {"data": {"type": "appStoreVersions", "id": vid}}}}}
+                     if k != "demoAccountPassword" and v not in (None, "")}
             try:
-                call("POST", "/appStoreReviewDetails", payload, tok)
+                call("POST", "/appStoreReviewDetails", {
+                    "data": {"type": "appStoreReviewDetails", "attributes": attrs,
+                             "relationships": {"appStoreVersion":
+                                               {"data": {"type": "appStoreVersions", "id": vid}}}}
+                }, tok)
                 print("  review contact details copied")
             except SystemExit as err:
                 print(f"::warning::review details not copied ({err})")
 
-    # What's New, build, submit — the same three steps as `notes` + `submit`.
     for loc in localizations(vid):
         locale = loc["attributes"]["locale"]
         if locale not in notes:
@@ -466,6 +489,11 @@ def cmd_release(args) -> None:
     call("PATCH", f"/appStoreVersions/{vid}/relationships/build",
          {"data": {"type": "builds", "id": build["id"]}}, tok)
     print(f"attached build {build['attributes'].get('version')}")
+
+    state = version(target)["attributes"].get("appStoreState")
+    if state in {"WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "READY_FOR_SALE"}:
+        print(f"already {state}; not submitting again")
+        return
 
     sub = call("POST", "/reviewSubmissions", {
         "data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"},
