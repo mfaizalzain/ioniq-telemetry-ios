@@ -94,6 +94,22 @@ def call(method: str, path: str, body: dict | None = None, tok: str | None = Non
         sys.exit(f"{method} {url}\nHTTP {err.code}: {detail}")
 
 
+def cmd_signing(_args) -> None:
+    """Read-only look at the account's certificates and profiles for this app."""
+    certs = call("GET", "/certificates?limit=200&fields[certificates]=name,certificateType,expirationDate")
+    print(f"certificates: {len(certs.get('data', []))}")
+    for c in certs.get("data", []):
+        a = c["attributes"]
+        print(f"  {a.get('certificateType')}\t{a.get('name')}\texpires {str(a.get('expirationDate'))[:10]}\tid={c['id']}")
+    aid = app_id()
+    bundle = call("GET", f"/apps/{aid}/betaAppLocalizations?limit=1", tok=None) if False else None
+    profs = call("GET", "/profiles?limit=200&fields[profiles]=name,profileType,profileState,expirationDate")
+    print(f"profiles: {len(profs.get('data', []))}")
+    for p in profs.get("data", []):
+        a = p["attributes"]
+        print(f"  {a.get('profileType')}\t{a.get('profileState')}\t{a.get('name')}\texpires {str(a.get('expirationDate'))[:10]}")
+
+
 def cmd_apps(_args) -> None:
     """Every app this key can see — bundle id, name, id, current version state."""
     data = call("GET", "/apps?limit=200&fields[apps]=name,bundleId")
@@ -550,6 +566,9 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("apps", help="list every app the key can see").set_defaults(func=cmd_apps)
+
+    sub.add_parser("signing", help="list the account's signing certs and profiles").set_defaults(
+        func=cmd_signing)
 
     sub.add_parser("state", help="print versions, builds and review submissions").set_defaults(
         func=cmd_state)
