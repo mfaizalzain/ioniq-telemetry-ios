@@ -20,11 +20,40 @@ including TestFlight-only builds.
 
 Nothing yet.
 
-## [1.0.12] — unreleased — build 22
+## [1.0.13] — unreleased — build 23
 
-Prepared, not submitted. `project.yml` still carries 1.0.11/21 until a release is
-actually started; the notes and changelog below describe the auto-connect feature
-that is on `main`.
+iPhone Duo support: the app now uses the 7.6" inner display instead of running
+letterboxed in an iOS 26 compatibility window, and gains layouts for the width.
+
+### Added
+
+- **`AdaptiveLayout` (CoreUI).** The layout arithmetic as pure functions:
+  `columns(for:)` maps a container width onto a grid column count (393/466 pt → 2,
+  626 → 3, 890 → 4), `usesTwoColumns` gates split layouts on regular horizontal size
+  class plus a 580 pt threshold, and `divisionGap` widens a column gap to clear a
+  fold's reserved division region. `AdaptiveMetricsGrid` wraps the common case.
+- **Live width measurement without a `GeometryReader` in the view tree.**
+  `measureWidth` uses `onGeometryChange` on iOS 18+ and falls back to a
+  `GeometryReader` background preference on iOS 17, so unfolding re-lays out without
+  adding a layout pass to every card.
+- **Per-screen wide layouts.** Dashboard and Plan split into two columns; Trips
+  becomes a `NavigationSplitView` with the drive list as sidebar and
+  `TripDetailView` as detail, selection highlighted and cleared on delete; Settings
+  caps its grouped form at 600 pt.
+- `AdaptiveLayoutTests` — the width→column table, clamping on invalid/extreme
+  widths, the two-column gate, and the fold-gap fallbacks.
+
+### Changed
+
+- **Dynamic Type is capped at `accessibility1`** app-wide, so in-car telemetry cards
+  stay glanceable and never clip on either display.
+- **The release workflow prefers Xcode 27** and falls back to 26 with a warning, and
+  now asserts the archive's own `DTSDKName` matches the SDK it selected. Without
+  that check a runner rollback re-letterboxes the inner display with a green run.
+
+## [1.0.12] — 2026-12-03 — build 20261203071919
+
+TestFlight.
 
 Auto-connect, the same feature the Android release shipped — and the same reason:
 a session only existed after somebody tapped Connect, so the drives that were never

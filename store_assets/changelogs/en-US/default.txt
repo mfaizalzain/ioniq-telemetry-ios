@@ -1,7 +1,7 @@
-1.0.12 — hands-free logging.
+1.0.13 — built for foldables.
 
-Auto-connect: save your BLE OBD-II adapter and the app opens a session by itself when the car wakes — iOS relaunches it in the background, so there is no app to open and no Connect button to tap. The switch lives in Settings → OBD, next to the saved adapter and its last-connected time.
+iPhone Duo's 7.6" inner screen now fills properly instead of running letterboxed in an iOS 26 compatibility window. The app also gains layouts that use the extra width: the dashboard and plan screens split into two columns, Trips becomes a list-plus-detail view where the fold falls between them, and Settings keeps its form to a readable width instead of stretching rows edge to edge. Column layouts keep clear of the fold's crease so nothing lands on the hinge.
 
-The Bluetooth permission prompt now appears at first open instead of at "Find Adapter", because the app needs its Bluetooth manager available from launch for the wake-up to work.
+Text size is now capped at the first accessibility step, so telemetry cards stay glanceable and do not clip on either display.
 
-On the car screen, every distance now follows your unit setting, the charging page distinguishes a real forecast from a reading it cannot make, and the whole screen is now translated — it no longer stays English when the app is in Chinese.
+Everything from 1.0.12 is included: auto-connect, so a saved BLE adapter opens a session by itself when the car wakes, and the CarPlay correctness pass with unit-aware distances and a fully translated car screen.
