@@ -25,29 +25,28 @@ permissions:
 jobs:
   release:
     name: Archive, Export & Upload to TestFlight
-    runs-on: macos-15
+    # The xcode-27 image is the only runner that ships Xcode 27 / the iOS 27 SDK.
+    # macos-15 tops out at Xcode 26.3, which built the app against iOS 26.2 and
+    # left iPhone Duo's inner display letterboxed - the exact thing this release
+    # is for. arm64 only; there is no Intel variant.
+    runs-on: xcode-27
     timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      - name: Select Xcode (prefer 27+ for iPhone Duo native inner display)
-        # Xcode 27+ (iOS 27 SDK) lets the app fill iPhone Duo's 7.6" inner
-        # display instead of running letterboxed in an iOS 26 compatibility
-        # window. Prefer Xcode 27.x, falling back to Xcode 26.x if the runner
-        # image has not rolled out 27 yet.
+      - name: Select Xcode 27
+        # Xcode 27 (iOS 27 SDK) is what lets the app fill iPhone Duo's 7.6"
+        # inner display instead of running letterboxed in an iOS 26
+        # compatibility window - the point of this release - so a missing 27 is
+        # a hard failure now, not a warning. The xcode-27 runner image ships
+        # 27.0/27.1/27.2; prefer the newest.
         run: |
           set -euo pipefail
           XCODE_APP="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)"
-          if [ -n "$XCODE_APP" ]; then
-            echo "EXPECT_SDK=iphoneos27" >> "$GITHUB_ENV"
-          else
-            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
-            echo "::warning::Xcode 27 not installed on runner; falling back to $XCODE_APP (iPhone Duo inner display will run letterboxed)"
-            echo "EXPECT_SDK=iphoneos26" >> "$GITHUB_ENV"
-          fi
-          test -n "$XCODE_APP" || { echo "ERROR: no Xcode 26/27 found"; ls /Applications | grep -i xcode || true; exit 1; }
+          test -n "$XCODE_APP" || { echo "::error::no Xcode 27 on this runner - the build must link the iOS 27 SDK"; ls /Applications | grep -i xcode || true; exit 1; }
+          echo "EXPECT_SDK=iphoneos27" >> "$GITHUB_ENV"
           sudo xcode-select -s "$XCODE_APP"
           xcodebuild -version
 
