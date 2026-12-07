@@ -4,9 +4,16 @@ import SwiftUI
 
 struct DashboardView: View {
     @Environment(AppServices.self) private var services
-    @Binding var selectedTab: AppTab
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var viewModel: DashboardViewModel?
     @State private var showAiAssistant = false
+    @State private var contentWidth: CGFloat = 0
+    @State private var divisionGap: CGFloat = 16
+    @Binding var selectedTab: AppTab
+
+    init(selectedTab: Binding<AppTab>) {
+        _selectedTab = selectedTab
+    }
     var body: some View {
         NavigationStack {
             Group {
@@ -45,6 +52,7 @@ struct DashboardView: View {
                     }
                 }
             }
+            .duoHorizontalToolbar()
             .sheet(isPresented: $showAiAssistant) {
                 if let viewModel {
                     NavigationStack {
@@ -69,7 +77,11 @@ struct DashboardView: View {
     }
 
     private func content(_ viewModel: DashboardViewModel) -> some View {
-        ScrollView {
+        let twoColumn = AdaptiveLayout.usesTwoColumns(
+            horizontalSizeClass: horizontalSizeClass,
+            width: contentWidth
+        )
+        return ScrollView {
             LazyVStack(spacing: 16) {
                 // Readings survive the adapter dropping, which is useful — but only
                 // if it is clear they are a snapshot rather than live.
@@ -77,70 +89,115 @@ struct DashboardView: View {
                     StaleDataBanner(lastUpdated: viewModel.lastUpdatedText)
                 }
 
-                BatteryHeroCard(viewModel: viewModel)
-
-                // Thermal tip — separate card below hero, only when relevant
-                if let tip = viewModel.thermalTip {
-                    ThermalTipCard(tip: tip, viewModel: viewModel)
-                }
-
-                // DC fast charge curve card
-                if viewModel.isDcCharging {
-                    ChargeCurveCard(telemetry: viewModel.telemetry)
-                }
-
-                // Safety alert banners
-                DashboardAlertBanners(viewModel: viewModel)
-
-                // "Since Charge" trip row — shown only when trip data is available
-                if viewModel.hasTripData {
-                    TripStatRow(viewModel: viewModel)
-                }
-
-                MetricTilesGrid(viewModel: viewModel)
-                TirePressureVisualizerCard(viewModel: viewModel)
-
-                AIDigestSection(
-                    isPro: viewModel.isPro,
-                    aiKey: viewModel.aiKey,
-                    aiProvider: viewModel.aiProvider,
-                    aiFeaturesEnabled: viewModel.aiFeaturesEnabled,
-                    vehicleName: viewModel.vehicleName,
-                    trips: viewModel.recentTrips
-                )
-
-                // AI Assistant entry point
-                Button {
-                    showAiAssistant = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "sparkles")
-                            .foregroundStyle(Color.appAccent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("AI Assistant")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.appOnSurface)
-                            Text("Ask questions with live vehicle context")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                if twoColumn {
+                    // iPhone Duo inner display (626×890 portrait / 890×626 landscape):
+                    // hero + advisories on the leading side, live metrics + tires on the trailing side.
+                    HStack(alignment: .top, spacing: max(0, divisionGap - 16)) {
+                        VStack(spacing: 16) {
+                            heroAndAlertsColumn(viewModel)
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .cardStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .top)
 
-                // AI-powered cards — shown only when telemetry data is available
-                if viewModel.hasData {
-                    BatteryHealthReportView(viewModel: viewModel)
+                        VStack(spacing: 16) {
+                            MetricTilesGrid(viewModel: viewModel)
+                            TirePressureVisualizerCard(viewModel: viewModel)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
+
+                    HStack(alignment: .top, spacing: max(0, divisionGap - 16)) {
+                        VStack(spacing: 16) {
+                            aiDigestCard(viewModel)
+                            aiAssistantCard
+                        }
+                        .frame(maxWidth: .infinity, alignment: .top)
+
+                        VStack(spacing: 16) {
+                            if viewModel.hasData {
+                                BatteryHealthReportView(viewModel: viewModel)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                } else {
+                    heroAndAlertsColumn(viewModel)
+                    MetricTilesGrid(viewModel: viewModel)
+                    TirePressureVisualizerCard(viewModel: viewModel)
+                    aiDigestCard(viewModel)
+                    aiAssistantCard
+                    if viewModel.hasData {
+                        BatteryHealthReportView(viewModel: viewModel)
+                    }
                 }
             }
             .padding(.vertical)
         }
+        .measureWidth { width in
+            if abs(width - contentWidth) > 1 { contentWidth = width }
+        }
+        .measureDuoDivisionGap(fallback: 16) { gap in
+            if abs(gap - divisionGap) > 1 { divisionGap = gap }
+        }
+    }
+
+    @ViewBuilder
+    private func heroAndAlertsColumn(_ viewModel: DashboardViewModel) -> some View {
+        BatteryHeroCard(viewModel: viewModel)
+
+        // Thermal tip — separate card below hero, only when relevant
+        if let tip = viewModel.thermalTip {
+            ThermalTipCard(tip: tip, viewModel: viewModel)
+        }
+
+        // DC fast charge curve card
+        if viewModel.isDcCharging {
+            ChargeCurveCard(telemetry: viewModel.telemetry)
+        }
+
+        // Safety alert banners
+        DashboardAlertBanners(viewModel: viewModel)
+
+        // "Since Charge" trip row — shown only when trip data is available
+        if viewModel.hasTripData {
+            TripStatRow(viewModel: viewModel)
+        }
+    }
+
+    private func aiDigestCard(_ viewModel: DashboardViewModel) -> some View {
+        AIDigestSection(
+            isPro: viewModel.isPro,
+            aiKey: viewModel.aiKey,
+            aiProvider: viewModel.aiProvider,
+            aiFeaturesEnabled: viewModel.aiFeaturesEnabled,
+            vehicleName: viewModel.vehicleName,
+            trips: viewModel.recentTrips
+        )
+    }
+
+    private var aiAssistantCard: some View {
+        Button {
+            showAiAssistant = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.appAccent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI Assistant")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appOnSurface)
+                    Text("Ask questions with live vehicle context")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .cardStyle(.secondary)
     }
 }
 
@@ -703,7 +760,7 @@ struct MetricTilesGrid: View {
             }
             .foregroundStyle(.secondary)
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            AdaptiveMetricsGrid(minimumItemWidth: 175, spacing: 8, minColumns: 2, maxColumns: 4) {
                 // Row 1
                 MetricTile(
                     icon: "bolt.fill",
@@ -872,4 +929,28 @@ struct TirePressureVisualizerCard: View {
         .accessibilityLabel("\(label) tire")
         .accessibilityValue(accessibilityText)
     }
+}
+
+#Preview("iPhone Duo Inner (626×890)") {
+    DashboardView(selectedTab: .constant(.dashboard))
+        .environment(AppServices.shared)
+        .frame(width: 626, height: 890)
+        .environment(\.horizontalSizeClass, .regular)
+        .environment(\.verticalSizeClass, .regular)
+}
+
+#Preview("iPhone Duo Tent / Landscape (890×626)") {
+    DashboardView(selectedTab: .constant(.dashboard))
+        .environment(AppServices.shared)
+        .frame(width: 890, height: 626)
+        .environment(\.horizontalSizeClass, .regular)
+        .environment(\.verticalSizeClass, .regular)
+}
+
+#Preview("iPhone Duo Outer (466×678)") {
+    DashboardView(selectedTab: .constant(.dashboard))
+        .environment(AppServices.shared)
+        .frame(width: 466, height: 678)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.verticalSizeClass, .regular)
 }

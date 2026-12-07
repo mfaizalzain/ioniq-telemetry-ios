@@ -5,6 +5,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppServices.self) private var services
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var viewModel: SettingsViewModel?
     @State private var showVehiclePicker = false
     @State private var showAdapterPicker = false
@@ -14,7 +15,15 @@ struct SettingsView: View {
         NavigationStack {
             Group {
                 if let viewModel {
-                    settingsList(viewModel)
+                    if horizontalSizeClass == .regular {
+                        // Cap readability width on wide displays (iPhone Duo inner 626–890 pt)
+                        // so inset-grouped form rows don't stretch edge to edge.
+                        settingsList(viewModel)
+                            .frame(maxWidth: AdaptiveLayout.settingsMaxWidth)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        settingsList(viewModel)
+                    }
                 } else {
                     ProgressView()
                 }

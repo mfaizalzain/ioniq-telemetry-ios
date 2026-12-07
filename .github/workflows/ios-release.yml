@@ -32,13 +32,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      - name: Select Xcode 26
-        # Apple requires the iOS 26 SDK (Xcode 26+) for uploads; the macos-15
-        # image defaults to an older Xcode, so pin the newest 26.x explicitly.
+      - name: Select Xcode (prefer 27+ for iPhone Duo native inner display)
+        # Xcode 27+ (iOS 27 SDK) lets the app fill iPhone Duo's 7.6" inner
+        # display instead of running letterboxed in an iOS 26 compatibility
+        # window. Prefer Xcode 27.x, falling back to Xcode 26.x if the runner
+        # image has not rolled out 27 yet.
         run: |
           set -euo pipefail
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
-          test -n "$XCODE_APP" || { echo "ERROR: no Xcode 26 found"; ls /Applications | grep -i xcode || true; exit 1; }
+          XCODE_APP="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$XCODE_APP" ]; then
+            echo "EXPECT_SDK=iphoneos27" >> "$GITHUB_ENV"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+            echo "::warning::Xcode 27 not installed on runner; falling back to $XCODE_APP (iPhone Duo inner display will run letterboxed)"
+            echo "EXPECT_SDK=iphoneos26" >> "$GITHUB_ENV"
+          fi
+          test -n "$XCODE_APP" || { echo "ERROR: no Xcode 26/27 found"; ls /Applications | grep -i xcode || true; exit 1; }
           sudo xcode-select -s "$XCODE_APP"
           xcodebuild -version
 
@@ -136,6 +145,16 @@ jobs:
             -archivePath "$RUNNER_TEMP/IoniqTelemetry.xcarchive" \
             MARKETING_VERSION="$MARKETING_VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+
+          # Verify the archived binary actually linked the expected iOS SDK so
+          # a runner rollback can never silently re-letterbox iPhone Duo.
+          ARCHIVE_PLIST="$RUNNER_TEMP/IoniqTelemetry.xcarchive/Products/Applications/IoniqTelemetry.app/Info.plist"
+          BUILT_SDK="$(plutil -extract DTSDKName raw "$ARCHIVE_PLIST")"
+          echo "Archived DTSDKName: $BUILT_SDK (expected prefix: $EXPECT_SDK)"
+          case "$BUILT_SDK" in
+            "${EXPECT_SDK}"*) ;;
+            *) echo "::error::Archive built with unexpected SDK '$BUILT_SDK' (expected ${EXPECT_SDK}*)"; exit 1 ;;
+          esac
 
       - name: Export IPA
         run: |

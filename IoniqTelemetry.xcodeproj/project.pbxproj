@@ -37,6 +37,7 @@
 		713585F39A0A3E6CD1C7C39A /* DashboardViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47AD48321C5F8754904DC3A3 /* DashboardViewModel.swift */; };
 		7174DAD475B5F29FFCBFF102 /* AlertNotifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = D76ACB924B36FF8C171B52B1 /* AlertNotifier.swift */; };
 		72A0F4AACBD70FF8246BFD8C /* CarPlayMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32E9FE22691E04299E54FB99 /* CarPlayMetrics.swift */; };
+		798D5D58646226F5370CAD5C /* AdaptiveLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFE32C8496238553DAA69B52 /* AdaptiveLayoutTests.swift */; };
 		7AADF0191EBB6A1FCF4F1329 /* AiService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AD72D2698920511CEDD113A /* AiService.swift */; };
 		7B55233B7E5EEAA127719D42 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = E478B08AFC2545C89E60B30C /* AppServices.swift */; };
 		7BC35B738D1007B33A03D183 /* UsageCostFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E730EBD08CD7CED2B61F364 /* UsageCostFormatter.swift */; };
@@ -139,6 +140,7 @@
 		E478B08AFC2545C89E60B30C /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppServices.swift; sourceTree = "<group>"; };
 		E87216F0D499E20E17EFB892 /* CoreRouting */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CoreRouting; path = Packages/CoreRouting; sourceTree = SOURCE_ROOT; };
 		E895DF443FCEEE5C5E060871 /* CoreBluetooth.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreBluetooth.framework; path = System/Library/Frameworks/CoreBluetooth.framework; sourceTree = SDKROOT; };
+		EFE32C8496238553DAA69B52 /* AdaptiveLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveLayoutTests.swift; sourceTree = "<group>"; };
 		F51589414820D8BEF9A7ACFC /* IoniqTelemetryTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = IoniqTelemetryTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F928199730EF5D5C4706F89A /* MapKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MapKit.framework; path = System/Library/Frameworks/MapKit.framework; sourceTree = SDKROOT; };
 		F9C8ADDBDBC5A342476500F5 /* PaywallViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallViewModel.swift; sourceTree = "<group>"; };
@@ -374,6 +376,7 @@
 		E3B07F07FFBF7931162ED362 /* IoniqTelemetryTests */ = {
 			isa = PBXGroup;
 			children = (
+				EFE32C8496238553DAA69B52 /* AdaptiveLayoutTests.swift */,
 				9422CE75AD2E57C928DE1054 /* CarPlayMetricsTests.swift */,
 				0E101DCB93E35F6FBBE69138 /* IoniqTelemetrySmokeTests.swift */,
 				2CA7787CA2956E9CEBE9B8AA /* LocationProviderTests.swift */,
@@ -557,6 +560,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				798D5D58646226F5370CAD5C /* AdaptiveLayoutTests.swift in Sources */,
 				4F7340CC09E6C7074F257739 /* CarPlayMetricsTests.swift in Sources */,
 				DD5C91C63A0CC2B23EE56561 /* IoniqTelemetrySmokeTests.swift in Sources */,
 				0476FBE127FBD126C4C4093B /* LocationProviderTests.swift in Sources */,

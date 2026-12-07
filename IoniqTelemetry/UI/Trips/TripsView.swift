@@ -23,110 +23,165 @@ struct TripsView: View {
     }
 
     @Environment(AppServices.self) private var services
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var viewModel: TripsViewModel?
     @State private var pendingDelete: DeleteTarget?
     @State private var tab: HistoryTab = .trips
+    @State private var selectedTripId: String?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let viewModel {
-                    VStack(spacing: 0) {
-                        Picker("History", selection: $tab) {
-                            Text("Drives (\(viewModel.trips.count))").tag(HistoryTab.trips)
-                            Text("Charging (\(viewModel.chargeSessions.count))").tag(HistoryTab.charging)
+        Group {
+            if horizontalSizeClass == .regular {
+                // iPhone Duo inner display: two-pane split view adapts naturally
+                // across the centre fold with the drive list on the leading side
+                // and TripDetailView on the trailing side.
+                NavigationSplitView {
+                    sidebarBody
+                        .navigationTitle("Trips")
+                } detail: {
+                    if let viewModel, tab == .trips {
+                        if let trip = selectedTrip(in: viewModel) {
+                            TripDetailView(trip: trip, viewModel: viewModel)
+                                .id(trip.id)
+                        } else {
+                            ContentUnavailableView(
+                                "Select a Trip",
+                                systemImage: "road.lanes",
+                                description: Text("Choose a drive from the list to view its route, telemetry charts, and AI briefing.")
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.appBackground)
                         }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal)
-                        .padding(.bottom, 8)
-
-                        if let errorMessage = viewModel.errorMessage {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(Color.appRed)
-                                Text(errorMessage)
-                                    .font(.caption)
-                                    .foregroundStyle(Color.appRed)
-                                Spacer()
-                                Button {
-                                    viewModel.dismissError()
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Dismiss error")
-                            }
-                            .padding(10)
-                            .background(Color.appRed.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-                            .padding(.horizontal)
-                            .padding(.bottom, 8)
-                        }
-
-                        switch tab {
-                        case .trips:
-                            if viewModel.trips.isEmpty {
-                                EmptyTripsView()
-                            } else {
-                                tripList(viewModel)
-                            }
-                        case .charging:
-                            if viewModel.chargeSessions.isEmpty {
-                                EmptyChargeHistoryView()
-                            } else {
-                                chargeList(viewModel)
-                            }
-                        }
+                    } else {
+                        ContentUnavailableView(
+                            "Charging History",
+                            systemImage: "bolt.car.fill",
+                            description: Text("Charging sessions appear in the sidebar list.")
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.appBackground)
                     }
-                } else {
-                    ProgressView()
+                }
+            } else {
+                NavigationStack {
+                    sidebarBody
+                        // Kept in step with the bottom tab bar's label, which still says Trips.
+                        .navigationTitle("Trips")
                 }
             }
-            .background(Color.appBackground)
-            // Kept in step with the bottom tab bar's label, which still says Trips.
-            .navigationTitle("Trips")
-            .overlay(alignment: .bottom) {
-                if let viewModel, viewModel.recentlyDeleted != nil {
-                    UndoBar(
-                        token: viewModel.undoToken,
-                        message: "Trip deleted",
-                        onUndo: { viewModel.undoDelete() },
-                        onDismiss: { viewModel.dismissUndo() }
-                    )
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+        }
+        .overlay(alignment: .bottom) {
+            if let viewModel, viewModel.recentlyDeleted != nil {
+                UndoBar(
+                    token: viewModel.undoToken,
+                    message: "Trip deleted",
+                    onUndo: { viewModel.undoDelete() },
+                    onDismiss: { viewModel.dismissUndo() }
+                )
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .animation(.easeInOut(duration: 0.2), value: viewModel?.undoToken)
-            .alert(item: $pendingDelete) { target in
-                switch target {
-                case .trip:
-                    Alert(
-                        title: Text("Delete this trip?"),
-                        message: Text("You can undo this right after."),
-                        primaryButton: .destructive(Text("Delete")) {
-                            if case .trip(let trip) = target { viewModel?.delete(trip) }
-                        },
-                        secondaryButton: .cancel()
-                    )
-                case .session:
-                    Alert(
-                        title: Text("Delete this charge session?"),
-                        message: Text("This can't be undone."),
-                        primaryButton: .destructive(Text("Delete")) {
-                            if case .session(let session) = target { viewModel?.deleteChargeSession(session) }
-                        },
-                        secondaryButton: .cancel()
-                    )
-                }
+        }
+        .animation(.easeInOut(duration: 0.2), value: viewModel?.undoToken)
+        .alert(item: $pendingDelete) { target in
+            switch target {
+            case .trip:
+                Alert(
+                    title: Text("Delete this trip?"),
+                    message: Text("You can undo this right after."),
+                    primaryButton: .destructive(Text("Delete")) {
+                        if case .trip(let trip) = target {
+                            if selectedTripId == trip.id { selectedTripId = nil }
+                            viewModel?.delete(trip)
+                        }
+                    },
+                    secondaryButton: .cancel()
+                )
+            case .session:
+                Alert(
+                    title: Text("Delete this charge session?"),
+                    message: Text("This can't be undone."),
+                    primaryButton: .destructive(Text("Delete")) {
+                        if case .session(let session) = target { viewModel?.deleteChargeSession(session) }
+                    },
+                    secondaryButton: .cancel()
+                )
             }
         }
         .task {
             if viewModel == nil { viewModel = TripsViewModel(services: services) }
             viewModel?.refresh()
+            if selectedTripId == nil {
+                selectedTripId = viewModel?.trips.first?.id
+            }
         }
+    }
+
+    private func selectedTrip(in viewModel: TripsViewModel) -> TripEntity? {
+        if let id = selectedTripId, let match = viewModel.trips.first(where: { $0.id == id }) {
+            return match
+        }
+        return viewModel.trips.first
+    }
+
+    @ViewBuilder
+    private var sidebarBody: some View {
+        Group {
+            if let viewModel {
+                VStack(spacing: 0) {
+                    Picker("History", selection: $tab) {
+                        Text("Drives (\(viewModel.trips.count))").tag(HistoryTab.trips)
+                        Text("Charging (\(viewModel.chargeSessions.count))").tag(HistoryTab.charging)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+
+                    if let errorMessage = viewModel.errorMessage {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Color.appRed)
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(Color.appRed)
+                            Spacer()
+                            Button {
+                                viewModel.dismissError()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss error")
+                        }
+                        .padding(10)
+                        .background(Color.appRed.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal)
+                        .padding(.bottom, 8)
+                    }
+
+                    switch tab {
+                    case .trips:
+                        if viewModel.trips.isEmpty {
+                            EmptyTripsView()
+                        } else {
+                            tripList(viewModel)
+                        }
+                    case .charging:
+                        if viewModel.chargeSessions.isEmpty {
+                            EmptyChargeHistoryView()
+                        } else {
+                            chargeList(viewModel)
+                        }
+                    }
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .background(Color.appBackground)
     }
 
     private func tripList(_ viewModel: TripsViewModel) -> some View {
@@ -141,10 +196,27 @@ struct TripsView: View {
             ForEach(viewModel.monthGroups) { group in
                 Section(group.title) {
                     ForEach(group.trips, id: \.id) { trip in
-                        NavigationLink {
-                            TripDetailView(trip: trip, viewModel: viewModel)
-                        } label: {
-                            TripCard(trip: trip, viewModel: viewModel)
+                        Group {
+                            if horizontalSizeClass == .regular {
+                                Button {
+                                    selectedTripId = trip.id
+                                } label: {
+                                    TripCard(trip: trip, viewModel: viewModel)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(
+                                    selectedTrip(in: viewModel)?.id == trip.id
+                                        ? Color.appAccent.opacity(0.14)
+                                        : Color.appSurface
+                                )
+                            } else {
+                                NavigationLink {
+                                    TripDetailView(trip: trip, viewModel: viewModel)
+                                } label: {
+                                    TripCard(trip: trip, viewModel: viewModel)
+                                }
+                            }
                         }
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {

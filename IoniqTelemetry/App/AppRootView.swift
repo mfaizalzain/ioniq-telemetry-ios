@@ -28,6 +28,9 @@ struct AppRootView: View {
         // Honours the Theme picker in Settings. `.system` maps to nil so the OS
         // setting wins, which is what "System" has to mean.
         .preferredColorScheme(colorScheme)
+        // Allow Dynamic Type while capping at accessibility1 so in-car telemetry
+        // cards stay glanceable and never clip on outer/inner Duo displays.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private var colorScheme: ColorScheme? {

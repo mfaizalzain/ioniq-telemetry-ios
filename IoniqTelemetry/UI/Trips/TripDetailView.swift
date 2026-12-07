@@ -98,6 +98,7 @@ struct TripDetailView: View {
                 }
             }
         }
+        .duoHorizontalToolbar()
         .sheet(isPresented: $showShareSheet) {
             if let shareImage {
                 ShareSheet(items: [shareImage])

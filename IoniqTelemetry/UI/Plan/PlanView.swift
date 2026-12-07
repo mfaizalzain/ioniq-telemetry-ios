@@ -7,6 +7,7 @@ import SwiftUI
 
 struct PlanView: View {
     @Environment(AppServices.self) private var services
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var viewModel: PlanViewModel?
     @State private var showSaveTrip = false
     @State private var tripName = ""
@@ -19,38 +20,86 @@ struct PlanView: View {
     @State private var connectionCancellable: AnyCancellable?
     /// Slot whose full-screen search sheet is presented; nil = no sheet.
     @State private var searchTarget: SlotTarget?
+    @State private var contentWidth: CGFloat = 0
+    @State private var divisionGap: CGFloat = 16
 
     var body: some View {
+        let twoColumn = AdaptiveLayout.usesTwoColumns(
+            horizontalSizeClass: horizontalSizeClass,
+            width: contentWidth
+        )
         NavigationStack {
             ScrollView {
                 if let viewModel {
-                    LazyVStack(spacing: 16) {
-                        if let notice = viewModel.routingNotice {
-                            RoutingNoticeBar(message: notice, onDismiss: viewModel.dismissRoutingNotice)
+                    if twoColumn {
+                        // iPhone Duo inner display: route builder & map on the leading
+                        // half, itinerary & charger lists on the trailing half, spaced
+                        // clear of any vertical fold division region.
+                        HStack(alignment: .top, spacing: divisionGap) {
+                            LazyVStack(spacing: 16) {
+                                if let notice = viewModel.routingNotice {
+                                    RoutingNoticeBar(message: notice, onDismiss: viewModel.dismissRoutingNotice)
+                                }
+                                if viewModel.canUseAi {
+                                    AiPlanCard(viewModel: viewModel)
+                                }
+                                RouteBuilderCard(
+                                    viewModel: viewModel,
+                                    showSaveTrip: $showSaveTrip,
+                                    vehicleConnected: vehicleConnected,
+                                    onStartDrive: startDrive,
+                                    onActivateSlot: { searchTarget = SlotTarget(slot: $0) }
+                                )
+                                Spacer(minLength: 40)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .top)
+
+                            LazyVStack(spacing: 16) {
+                                if let plan = viewModel.plan {
+                                    ItineraryTimeline(plan: plan, viewModel: viewModel, showSaveTrip: $showSaveTrip, onNavigate: startDrive)
+                                }
+                                ChargersAlongRouteSection(viewModel: viewModel)
+                                NearbyChargersSection(viewModel: viewModel)
+                                Spacer(minLength: 40)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .top)
                         }
+                        .padding(.horizontal)
+                    } else {
+                        LazyVStack(spacing: 16) {
+                            if let notice = viewModel.routingNotice {
+                                RoutingNoticeBar(message: notice, onDismiss: viewModel.dismissRoutingNotice)
+                            }
 
-                        if viewModel.canUseAi {
-                            AiPlanCard(viewModel: viewModel)
+                            if viewModel.canUseAi {
+                                AiPlanCard(viewModel: viewModel)
+                            }
+                            RouteBuilderCard(
+                                viewModel: viewModel,
+                                showSaveTrip: $showSaveTrip,
+                                vehicleConnected: vehicleConnected,
+                                onStartDrive: startDrive,
+                                onActivateSlot: { searchTarget = SlotTarget(slot: $0) }
+                            )
+
+                            if let plan = viewModel.plan {
+                                ItineraryTimeline(plan: plan, viewModel: viewModel, showSaveTrip: $showSaveTrip, onNavigate: startDrive)
+                            }
+
+                            ChargersAlongRouteSection(viewModel: viewModel)
+                            NearbyChargersSection(viewModel: viewModel)
+
+                            Spacer(minLength: 120)
                         }
-                        RouteBuilderCard(
-                            viewModel: viewModel,
-                            showSaveTrip: $showSaveTrip,
-                            vehicleConnected: vehicleConnected,
-                            onStartDrive: startDrive,
-                            onActivateSlot: { searchTarget = SlotTarget(slot: $0) }
-                        )
-
-                        if let plan = viewModel.plan {
-                            ItineraryTimeline(plan: plan, viewModel: viewModel, showSaveTrip: $showSaveTrip, onNavigate: startDrive)
-                        }
-
-                        ChargersAlongRouteSection(viewModel: viewModel)
-                        NearbyChargersSection(viewModel: viewModel)
-
-                        Spacer(minLength: 120)
+                        .padding(.horizontal)
                     }
-                    .padding(.horizontal)
                 }
+            }
+            .measureWidth { width in
+                if abs(width - contentWidth) > 1 { contentWidth = width }
+            }
+            .measureDuoDivisionGap(fallback: 16) { gap in
+                if abs(gap - divisionGap) > 1 { divisionGap = gap }
             }
             .background(Color.appBackground)
             .scrollDismissesKeyboard(.interactively)
@@ -85,6 +134,7 @@ struct PlanView: View {
                     }
                 }
             }
+            .duoHorizontalToolbar()
             .task {
                 if viewModel == nil {
                     viewModel = PlanViewModel(services: services)
