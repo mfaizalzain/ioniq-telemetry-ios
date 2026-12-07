@@ -15,26 +15,6 @@ public enum Ioniq5RoutingConstants {
     public static let airDensity: Double = 1.225
     public static let gravity: Double = 9.81
 
-    // MARK: - Legacy OBD profile → vehicle ID mapping
-    //
-    // These resolve to CoreDomain catalog ids, which is what obdProfileIdFor
-    // matches against. The older values ("ioniq5_77" etc.) were from the Android
-    // catalog's id scheme and silently fell through to defaults here.
-
-    private static let legacyToVehicle: [String: String] = [
-        "ioniq5_84kwh":      "ioniq5_84",
-        "ioniq5_2022_77kwh": "ioniq5_2022_77",
-        "ioniq5_2021_72kwh": "ioniq5_2022_72",
-        "ioniq5_2021_68kwh": "ioniq5_2022_72",
-        "ioniq5_63kwh":      "ioniq6_2022_63",
-        "ioniq5_2022_58kwh": "ioniq5_2022_58",
-    ]
-
-    /// Resolve a profile/vehicle ID to a vehicle catalog ID.
-    private static func resolveVehicleId(_ id: String) -> String {
-        legacyToVehicle[id] ?? id
-    }
-
     // MARK: - Vehicle catalog delegation
 
     /// Resolve a profile/vehicle ID to the dashboard display name.
@@ -43,7 +23,7 @@ public enum Ioniq5RoutingConstants {
     }
 
     /// Usable battery capacity (kWh) for a profile or vehicle ID.
-    /// Falls back to 74 kWh when unmatched.
+    /// Falls back to 77.4 kWh when unmatched.
     public static func usableKwhForProfile(_ profileId: String, customKwh: Float? = nil) -> Double {
         if let customKwh, customKwh > 0 { return Double(customKwh) }
         return Double(Ioniq5Constants.usableKwhForProfile(profileId))
@@ -51,10 +31,7 @@ public enum Ioniq5RoutingConstants {
 
     /// Resolve a profile/vehicle ID to its OBD profile identifier.
     public static func obdProfileIdFor(_ profileId: String) -> String? {
-        let vid = resolveVehicleId(profileId)
-        return Ioniq5Constants.allVehicles
-            .first { $0.id == vid || $0.obdProfileId == profileId }?
-            .obdProfileId
+        Ioniq5Constants.obdProfileIdFor(profileId)
     }
 }
 

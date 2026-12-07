@@ -14,9 +14,9 @@
         {"id": "pack_voltage", "startByte": 15, "length": 2, "formula": "(A*256+B)/10", "unit": "V", "min": 0, "max": 900},
         {"id": "temp_max", "startByte": 17, "length": 1, "formula": "A", "unit": "C", "signed": true},
         {"id": "temp_min", "startByte": 18, "length": 1, "formula": "A", "unit": "C", "signed": true},
-        {"id": "cell_volt_max", "startByte": 26, "length": 1, "formula": "A/50", "unit": "V"},
-        {"id": "cell_volt_min", "startByte": 28, "length": 1, "formula": "A/50", "unit": "V"},
-        {"id": "aux_voltage", "startByte": 32, "length": 1, "formula": "A/10", "unit": "V"}
+        {"id": "cell_volt_max", "startByte": 26, "length": 1, "formula": "A/50", "unit": "V", "min": 0, "max": 5},
+        {"id": "cell_volt_min", "startByte": 28, "length": 1, "formula": "A/50", "unit": "V", "min": 0, "max": 5},
+        {"id": "aux_voltage", "startByte": 32, "length": 1, "formula": "A/10", "unit": "V", "min": 5, "max": 18}
       ]
     },
     {
@@ -25,8 +25,8 @@
       "request": "220105",
       "pollTier": "MEDIUM",
       "signals": [
-        {"id": "soh", "startByte": 28, "length": 2, "formula": "(A*256+B)/10", "unit": "%"},
-        {"id": "soc_display", "startByte": 34, "length": 1, "formula": "A/2", "unit": "%"}
+        {"id": "soh", "startByte": 28, "length": 2, "formula": "(A*256+B)/10", "unit": "%", "min": 0, "max": 100},
+        {"id": "soc_display", "startByte": 34, "length": 1, "formula": "A/2", "unit": "%", "min": 0, "max": 100}
       ]
     },
     {
@@ -56,10 +56,10 @@
       "request": "22C00B",
       "pollTier": "SLOW",
       "signals": [
-        {"id": "tire_fl", "startByte": 7, "length": 1, "formula": "A*1.379", "unit": "kPa"},
-        {"id": "tire_fr", "startByte": 12, "length": 1, "formula": "A*1.379", "unit": "kPa"},
-        {"id": "tire_rl", "startByte": 17, "length": 1, "formula": "A*1.379", "unit": "kPa"},
-        {"id": "tire_rr", "startByte": 22, "length": 1, "formula": "A*1.379", "unit": "kPa"},
+        {"id": "tire_fl", "startByte": 7, "length": 1, "formula": "A*1.379", "unit": "kPa", "min": 1, "max": 600},
+        {"id": "tire_fr", "startByte": 12, "length": 1, "formula": "A*1.379", "unit": "kPa", "min": 1, "max": 600},
+        {"id": "tire_rl", "startByte": 17, "length": 1, "formula": "A*1.379", "unit": "kPa", "min": 1, "max": 600},
+        {"id": "tire_rr", "startByte": 22, "length": 1, "formula": "A*1.379", "unit": "kPa", "min": 1, "max": 600},
         {"id": "tire_fl_temp", "startByte": 8, "length": 1, "formula": "A-50", "unit": "C", "min": -40, "max": 125},
         {"id": "tire_fr_temp", "startByte": 13, "length": 1, "formula": "A-50", "unit": "C", "min": -40, "max": 125},
         {"id": "tire_rl_temp", "startByte": 18, "length": 1, "formula": "A-50", "unit": "C", "min": -40, "max": 125},

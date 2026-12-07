@@ -59,7 +59,7 @@ targets:
     dependencies:
       - package: CoreOBD
       - package: CoreDomain
-      - package: CoreData
+      - package: CorePersistence
       - package: CoreRouting
       - package: CoreUI
       - sdk: CoreBluetooth.framework
@@ -89,7 +89,7 @@ packages:
     path: Packages/CoreOBD
   CoreDomain:
     path: Packages/CoreDomain
-  CoreData:
+  CorePersistence:
     path: Packages/CoreData
   CoreRouting:
     path: Packages/CoreRouting

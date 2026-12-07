@@ -70,33 +70,61 @@ public final class SavedTripRepository: @unchecked Sendable {
         }
     }
 
-    /// Saves a favorite trip route plan. Deduplicates by exact name match or matching
-    /// origin & destination coordinates.
+    /// Saves a favorite trip route plan. Deduplicates by id, exact name match, or
+    /// matching origin, destination, and waypoint coordinates, updating in place.
     @discardableResult
     public func save(name: String, def: SavedTripDef, id: String? = nil) throws -> String {
-        let existing = try all()
-        let match = existing.first {
-            (id != nil && $0.id == id) ||
-            $0.name.caseInsensitiveCompare(name.trimmingCharacters(in: .whitespaces)) == .orderedSame ||
-            (abs($0.def.origin.lat - def.origin.lat) < 0.0001 &&
-             abs($0.def.origin.lon - def.origin.lon) < 0.0001 &&
-             abs($0.def.destination.lat - def.destination.lat) < 0.0001 &&
-             abs($0.def.destination.lon - def.destination.lon) < 0.0001)
-        }
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+        let descriptor = FetchDescriptor<SavedTripEntity>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        let existingEntities = try modelContext.fetch(descriptor)
 
-        let targetId = id ?? match?.id ?? UUID().uuidString
+        let matchEntity: SavedTripEntity? = {
+            if let id, let byId = existingEntities.first(where: { $0.id == id }) {
+                return byId
+            }
+            return existingEntities.first { entity in
+                if entity.name.caseInsensitiveCompare(trimmedName) == .orderedSame {
+                    return true
+                }
+                guard let data = entity.planJson.data(using: .utf8),
+                      let existingDef = try? decoder.decode(SavedTripDef.self, from: data)
+                else { return false }
+                return Self.sameRoute(existingDef, def)
+            }
+        }()
+
         let jsonData = try encoder.encode(def)
         let jsonString = String(data: jsonData, encoding: .utf8) ?? "{}"
 
+        if let matchEntity {
+            matchEntity.name = trimmedName
+            matchEntity.planJson = jsonString
+            try modelContext.save()
+            return matchEntity.id
+        }
+
+        let targetId = id ?? UUID().uuidString
         let entity = SavedTripEntity(
             id: targetId,
-            name: name.trimmingCharacters(in: .whitespaces),
+            name: trimmedName,
             planJson: jsonString,
-            createdAt: match?.createdAt ?? Date()
+            createdAt: Date()
         )
         modelContext.insert(entity)
         try modelContext.save()
         return targetId
+    }
+
+    private static func samePlace(_ a: SavedPlaceDef, _ b: SavedPlaceDef) -> Bool {
+        abs(a.lat - b.lat) < 0.0001 && abs(a.lon - b.lon) < 0.0001
+    }
+
+    private static func sameRoute(_ a: SavedTripDef, _ b: SavedTripDef) -> Bool {
+        guard samePlace(a.origin, b.origin),
+              samePlace(a.destination, b.destination),
+              a.waypoints.count == b.waypoints.count
+        else { return false }
+        return zip(a.waypoints, b.waypoints).allSatisfy { samePlace($0, $1) }
     }
 
     /// Renames every endpoint or waypoint sitting at `lat`/`lon` across all saved trips,

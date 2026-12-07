@@ -31,13 +31,19 @@ xcrun simctl boot "$SIM_ID" 2>/dev/null || true
 open -a Simulator
 
 xcodegen generate
-xcodebuild \
+BUILD_LOG=$(mktemp)
+trap 'rm -f "$BUILD_LOG"' EXIT
+if ! xcodebuild \
   -project IoniqTelemetry.xcodeproj \
   -scheme IoniqTelemetry \
   -configuration Debug-CarPlay \
   -destination "id=$SIM_ID" \
   -derivedDataPath build/carplay \
-  build | grep -E 'error:|BUILD' || true
+  build >"$BUILD_LOG" 2>&1; then
+  grep -E 'error:|BUILD' "$BUILD_LOG" || tail -30 "$BUILD_LOG"
+  exit 1
+fi
+grep -E 'BUILD' "$BUILD_LOG" || true
 
 APP="build/carplay/Build/Products/Debug-CarPlay-iphonesimulator/IoniqTelemetry.app"
 if [[ ! -d "$APP" ]]; then

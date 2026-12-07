@@ -26,9 +26,7 @@ public enum ChargerStationMatching {
     ) -> OccupancySnapshot.Station? {
         if charger.id.hasPrefix("gp-") {
             let placesId = String(charger.id.dropFirst(3))
-            if let exact = stations.first(where: { $0.placeId == placesId }) {
-                return exact
-            }
+            return stations.first(where: { $0.placeId == placesId })
         }
 
         let nearby = stations.compactMap { station -> (OccupancySnapshot.Station, Double)? in

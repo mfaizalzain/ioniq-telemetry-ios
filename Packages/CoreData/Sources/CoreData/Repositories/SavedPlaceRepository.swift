@@ -15,8 +15,8 @@ public final class SavedPlaceRepository: @unchecked Sendable {
         return try modelContext.fetch(descriptor)
     }
 
-    /// Saves a favorite place location. Deduplicates by coordinates (within 0.0001 deg ~ 11m)
-    /// or exact name match so duplicate rows are never created for the same location.
+    /// Saves a favorite place location. Deduplicates by id, coordinates (within 0.0001 deg ~ 11m),
+    /// or exact name match, updating the existing row in place rather than inserting duplicates.
     @discardableResult
     public func savePlace(
         name: String,
@@ -25,21 +25,31 @@ public final class SavedPlaceRepository: @unchecked Sendable {
         category: String = "CUSTOM",
         id: String? = nil
     ) throws -> String {
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
         let existing = try all()
-        let match = existing.first {
-            (id != nil && $0.id == id) ||
-            (abs($0.lat - lat) < 0.0001 && abs($0.lon - lon) < 0.0001) ||
-            $0.name.caseInsensitiveCompare(name.trimmingCharacters(in: .whitespaces)) == .orderedSame
+        let match = (id.flatMap { targetId in existing.first { $0.id == targetId } })
+            ?? existing.first {
+                (abs($0.lat - lat) < 0.0001 && abs($0.lon - lon) < 0.0001) ||
+                $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
+            }
+
+        if let match {
+            match.name = trimmedName
+            match.category = category
+            match.lat = lat
+            match.lon = lon
+            try modelContext.save()
+            return match.id
         }
 
-        let targetId = id ?? match?.id ?? UUID().uuidString
+        let targetId = id ?? UUID().uuidString
         let entity = SavedPlaceEntity(
             id: targetId,
-            name: name.trimmingCharacters(in: .whitespaces),
+            name: trimmedName,
             category: category,
             lat: lat,
             lon: lon,
-            createdAt: match?.createdAt ?? Date()
+            createdAt: Date()
         )
         modelContext.insert(entity)
         try modelContext.save()
@@ -81,9 +91,9 @@ public final class SavedPlaceRepository: @unchecked Sendable {
         let existing = try all()
         if let match = existing.first(where: { abs($0.lat - location.lat) < 0.0001 && abs($0.lon - location.lon) < 0.0001 }) {
             modelContext.delete(match)
+            try modelContext.save()
         } else {
             try savePlace(name: name, lat: location.lat, lon: location.lon, category: category)
         }
-        try modelContext.save()
     }
 }

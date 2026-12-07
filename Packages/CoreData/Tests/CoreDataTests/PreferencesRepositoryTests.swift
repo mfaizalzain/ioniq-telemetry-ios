@@ -1,7 +1,7 @@
 import CoreDomain
 import Foundation
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 /// Round-trips the persisted calibration through UserDefaults. Deliberately
 /// small: the repository is a thin layer over the defaults, so this proves the
@@ -67,17 +67,10 @@ struct PreferencesRepositoryTests {
         let withKey = UserPreferences(googleMapsApiKey: "maps-key", chargerSource: .googlePlaces)
         #expect(withKey.chargerSourceOrDefault == .googlePlaces)
     }
-}
-
-/// Auto-connect is on by default: it is the behaviour that shipped, so an upgrade
-/// must not silently turn it off for users who never open Settings.
-@Suite("PreferencesRepository auto-connect persistence", .serialized)
-struct AutoConnectPreferenceTests {
-
-    private let keys = ["autoConnectEnabled", "lastObdDeviceSeenAt"]
 
     @Test("auto-connect defaults to on and survives a save")
     func defaultsOnAndRoundTrips() async {
+        let keys = ["autoConnectEnabled", "lastObdDeviceSeenAt"]
         for key in keys { UserDefaults.standard.removeObject(forKey: key) }
 
         let fresh = PreferencesRepositoryImpl()
@@ -99,5 +92,24 @@ struct AutoConnectPreferenceTests {
         // Leave no footprint: the next test in the suite starts from defaults.
         for key in keys { UserDefaults.standard.removeObject(forKey: key) }
         #expect(PreferencesRepositoryImpl().currentPreferences.autoConnectEnabled)
+    }
+
+    @Test("departureReminderHour == 0 (midnight) persists instead of resetting to 7")
+    func midnightReminderHourPersists() async {
+        let key = "departureReminderHour"
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+
+        #expect(PreferencesRepositoryImpl().currentPreferences.departureReminderHour == 7)
+
+        let repo = PreferencesRepositoryImpl()
+        await repo.update { prefs in
+            var next = prefs
+            next.departureReminderHour = 0
+            return next
+        }
+
+        let reloaded = PreferencesRepositoryImpl()
+        #expect(reloaded.currentPreferences.departureReminderHour == 0)
     }
 }

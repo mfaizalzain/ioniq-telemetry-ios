@@ -16,7 +16,9 @@ struct AdapterPickerSheet: View {
                 Section {
                     if viewModel.discoveredAdapters.isEmpty {
                         HStack(spacing: 10) {
-                            ProgressView()
+                            if viewModel.isScanning {
+                                ProgressView()
+                            }
                             Text(viewModel.isScanning ? "Scanning…" : "No adapters found")
                                 .foregroundStyle(.secondary)
                         }
@@ -35,6 +37,7 @@ struct AdapterPickerSheet: View {
                             }
                         }
                         .tint(.primary)
+                        .disabled(viewModel.isConnecting)
                     }
                 } header: {
                     Text("Bluetooth")
@@ -53,7 +56,7 @@ struct AdapterPickerSheet: View {
                             if viewModel.adapterError == nil { dismiss() }
                         }
                     }
-                    .disabled(wifiAddress.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(viewModel.isConnecting || wifiAddress.trimmingCharacters(in: .whitespaces).isEmpty)
                 } header: {
                     Text("WiFi Adapter")
                 } footer: {

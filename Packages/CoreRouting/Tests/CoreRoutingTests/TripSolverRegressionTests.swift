@@ -132,4 +132,70 @@ struct TripSolverRegressionTests {
         )
         #expect(plan.totalChargingCost == nil)
     }
+
+    @Test("invalid solver parameters return nil instead of NaN/crash")
+    func invalidParamsReturnNil() {
+        let stop = charger("a", alongKm: 100)
+        #expect(TripSolver().solve(
+            origin: origin, destination: destination, totalRouteKm: 200,
+            chargers: [stop], params: SolverParams(usableKwh: 0, startSocPercent: 80)
+        ) == nil)
+        #expect(TripSolver().solve(
+            origin: origin, destination: destination, totalRouteKm: 200,
+            chargers: [stop], params: SolverParams(usableKwh: 74, startSocPercent: 80, avgSpeedKph: 0)
+        ) == nil)
+        #expect(TripSolver().solve(
+            origin: origin, destination: destination, totalRouteKm: -10,
+            chargers: [stop], params: params
+        ) == nil)
+    }
+
+    @Test("never exceeds chargeTargetMaxPercent and ignores chargers outside (0, totalRouteKm)")
+    func respectsChargeTargetMaxAndBounds() throws {
+        let p = SolverParams(usableKwh: 74.0, startSocPercent: 80, chargeTargetMaxPercent: 75)
+        let behind = charger("behind", alongKm: 0)
+        let valid = charger("valid", alongKm: 180, powerKw: 350, detourKm: 5)
+        let beyond = charger("beyond", alongKm: 360)
+
+        let plan = try #require(
+            TripSolver().solve(
+                origin: origin, destination: destination, totalRouteKm: 340,
+                chargers: [behind, valid, beyond], params: p
+            )
+        )
+        #expect(plan.stops.count == 1)
+        #expect(plan.stops[0].charger.id == "valid")
+        #expect(plan.stops[0].departureSoc <= p.chargeTargetMaxPercent)
+        // Headline drive time includes the round-trip detour.
+        let baseDriveMin = plan.legs.map(\.driveMinutes).reduce(0, +)
+        #expect(plan.totalDriveMinutes > baseDriveMin)
+        #expect(abs(plan.arrivalSoc - (plan.legs.last?.endSoc ?? -999)) < 0.01)
+    }
+
+    @Test("does not drop a required sub-5-minute fast-charge stop if removing it makes destination unreachable")
+    func keepsRequiredFastChargeStop() throws {
+        // Compute a route where the car starts at 65%, reaches a 350 kW charger at
+        // ~150 km with ~48% SoC, needs only a 3-minute boost to 60% to finish with >= 20%.
+        let usableKwh = 74.0
+        let p = SolverParams(usableKwh: usableKwh, startSocPercent: 65, reserveSocPercent: 10, arrivalReservePercent: 20)
+        let model = ConsumptionModel()
+        let kwhPer100 = model.segmentEnergyKwh(
+            distanceKm: 100.0, speedKph: p.avgSpeedKph, elevationGainM: 0, ambientC: p.ambientC
+        )
+        let socPerKm = kwhPer100 / 100.0 / usableKwh * 100.0
+        // Direct arrival needs 45% SoC; make route burn 52% so direct fails by 7%,
+        // while charging 48% -> 60% at 350 kW takes < 5 minutes (~2-3 min).
+        let totalKm = Float(52.0 / socPerKm)
+        let alongKm = Float(17.0 / socPerKm)
+        let fast = charger("fast", alongKm: alongKm, powerKw: 350, detourKm: 0)
+
+        let plan = try #require(
+            TripSolver().solve(
+                origin: origin, destination: destination, totalRouteKm: totalKm,
+                chargers: [fast], params: p
+            )
+        )
+        #expect(!plan.stops.isEmpty, "Required fast-charge stop must not be dropped")
+        #expect(plan.arrivalSoc >= p.arrivalReservePercent)
+    }
 }

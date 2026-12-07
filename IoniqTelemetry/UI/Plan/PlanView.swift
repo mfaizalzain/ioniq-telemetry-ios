@@ -1,5 +1,5 @@
 import Combine
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreRouting
 import CoreUI
@@ -87,7 +87,7 @@ struct PlanView: View {
             }
             .task {
                 if viewModel == nil {
-                    viewModel = await PlanViewModel(services: services)
+                    viewModel = PlanViewModel(services: services)
                 }
                 connectionCancellable = services.telemetry.connectionState
                     .receive(on: DispatchQueue.main)
@@ -112,6 +112,11 @@ struct PlanView: View {
                 Text("Enable live charger occupancy tracking for this drive?")
             }
         }
+        .onChange(of: showSaveTrip) { _, isPresented in
+            if isPresented {
+                tripName = viewModel?.defaultTripName ?? ""
+            }
+        }
         .sheet(isPresented: $showSaveTrip) {
             SaveTripSheet(viewModel: viewModel, tripName: $tripName, showSaveTrip: $showSaveTrip)
                 .presentationDetents([.height(200)])
@@ -126,7 +131,11 @@ struct PlanView: View {
     /// tracking should run (it bills Google Places per request); otherwise the
     /// drive starts straight away.
     private func startDrive() {
-        guard vehicleConnected, services.userPreferences.chargerOccupancyAlerts else {
+        let hasGoogleKey = !(services.userPreferences.googleMapsApiKey ?? "").isEmpty
+        guard vehicleConnected,
+              services.isPro,
+              services.userPreferences.chargerOccupancyAlerts,
+              hasGoogleKey else {
             beginNavigation()
             return
         }
@@ -304,7 +313,8 @@ private struct RouteBuilderCard: View {
                     Text("CHARGER CORRIDOR")
                         .font(.ioniqCaption).foregroundStyle(.secondary).ioniqStatLabel()
                     Spacer()
-                    Text("\(Int(viewModel.corridorRadiusKm)) km").font(.caption).foregroundStyle(.secondary)
+                    Text(viewModel.formatDistance(km: Double(viewModel.corridorRadiusKm), decimals: 0))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Slider(value: Binding(
                     get: { viewModel.corridorRadiusKm },
@@ -511,12 +521,16 @@ private struct ItineraryTimeline: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 0) {
                 // Summary header
+                let planCurrencySymbol = plan.stops
+                    .lazy
+                    .map { UsageCostFormatter.currencySymbol(of: $0.charger.usageCost) }
+                    .first(where: { !$0.isEmpty }) ?? ""
                 HStack {
                     Image(systemName: "battery.100.bolt")
                         .foregroundStyle(Color.appAccent)
                     Text("\(Int(plan.stops.reduce(0) { $0 + $1.energyAddedKwh })) kWh · \(plan.stops.count) stop(s)"
                         + (plan.totalChargingCost.map {
-                            " · ~\(UsageCostFormatter.currencySymbol(of: plan.stops.first?.charger.usageCost))\(String(format: "%.2f", $0)) charging"
+                            " · ~\(planCurrencySymbol)\(String(format: "%.2f", $0)) charging"
                         } ?? ""))
                         .font(.subheadline.weight(.medium))
                     Spacer()
@@ -528,7 +542,7 @@ private struct ItineraryTimeline: View {
 
                 // Legs
                 ForEach(Array(plan.legs.enumerated()), id: \.offset) { i, leg in
-                    LegRow(leg: leg, index: i, totalLegs: plan.legs.count)
+                    LegRow(leg: leg, index: i, totalLegs: plan.legs.count, viewModel: viewModel)
                 }
 
                 Divider().padding(.vertical, 8)
@@ -556,6 +570,7 @@ private struct LegRow: View {
     let leg: TripLeg
     let index: Int
     let totalLegs: Int
+    let viewModel: PlanViewModel
 
     var body: some View {
         HStack(spacing: 8) {
@@ -565,7 +580,7 @@ private struct LegRow: View {
                 if index == totalLegs - 1 { Circle().fill(Color.appAccent).frame(width: 8, height: 8) }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(String(format: "%.0f", leg.distanceKm)) km · \(leg.driveMinutes) min")
+                Text("\(viewModel.formatDistance(km: Double(leg.distanceKm), decimals: 0)) · \(leg.driveMinutes) min")
                     .font(.caption.weight(.medium))
                 if leg.startSoc > 0 || leg.endSoc > 0 {
                     Text("SOC \(Int(leg.startSoc))% → \(Int(leg.endSoc))%")
@@ -1103,10 +1118,10 @@ private struct ChargerAlongRouteCard: View {
                         Text(String(format: "%.0f kW", rc.charger.maxPowerKw))
                             .font(.caption.weight(.semibold))
                     }
-                    Text(String(format: "%.1f km", rc.distanceAlongRouteKm))
+                    Text(viewModel.formatDistance(km: Double(rc.distanceAlongRouteKm), decimals: 1))
                         .font(.caption).foregroundStyle(.secondary)
                     if rc.detourKm > 1 {
-                        Text(String(format: "+%.1f km detour", rc.detourKm))
+                        Text("+\(viewModel.formatDistance(km: Double(rc.detourKm), decimals: 1)) detour")
                             .font(.caption).foregroundStyle(Color.appAmber)
                     }
                 }

@@ -145,7 +145,7 @@ struct BatteryHealthEstimatorTests {
     }
 
     @Test("a full charge over a wide swing produces a plausible estimate")
-    func producesEstimate() {
+    func producesEstimate() throws {
         let rated = 74.0
         let estimator = BatteryHealthEstimator(ratedUsableKwh: rated)
         let base = Date(timeIntervalSince1970: 1_700_000_000)
@@ -168,7 +168,7 @@ struct BatteryHealthEstimatorTests {
             soc += socPerStep
             step += 1
         }
-        let estimate = try? #require(result)
-        #expect((estimate ?? 0) > 90 && (estimate ?? 0) < 110)
+        let estimate = try #require(result)
+        #expect(estimate > 90 && estimate < 110)
     }
 }

@@ -20,8 +20,11 @@ enum KeychainStore {
 
     /// Namespaced so these entries can't collide with anything else the app stores.
     private static let service = "com.fmz.IoniqTelemetry.apikeys"
+    private static let lock = NSLock()
 
-    static func read(_ account: String) -> String? {
+    /// Reads an entry and distinguishes "not found" (`.success(nil)`) from a real
+    /// Keychain error such as a locked device (`errSecInteractionNotAllowed`).
+    static func readResult(_ account: String) -> Result<String?, KeychainError> {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -30,12 +33,26 @@ enum KeychainStore {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let value = String(data: data, encoding: .utf8),
-              !value.isEmpty
-        else { return nil }
-        return value
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return .success(nil)
+        }
+        guard status == errSecSuccess else {
+            return .failure(KeychainError(status: status, operation: "read"))
+        }
+        guard let data = item as? Data,
+              let value = String(data: data, encoding: .utf8)
+        else {
+            return .failure(KeychainError(status: errSecDecode, operation: "read"))
+        }
+        return .success(value.isEmpty ? nil : value)
+    }
+
+    static func read(_ account: String) -> String? {
+        if case .success(let value) = readResult(account) {
+            return value
+        }
+        return nil
     }
 
     /// Writes, or deletes the entry entirely when `value` is nil or empty — so a
@@ -48,40 +65,48 @@ enum KeychainStore {
     /// pretending the write happened.
     @discardableResult
     static func write(_ value: String?, account: String) -> Result<Void, KeychainError> {
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
+        lock.withLock {
+            let base: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account
+            ]
 
-        guard let value, !value.isEmpty else {
-            let status = SecItemDelete(base as CFDictionary)
-            return status == errSecSuccess || status == errSecItemNotFound
+            guard let value, !value.isEmpty else {
+                let status = SecItemDelete(base as CFDictionary)
+                return status == errSecSuccess || status == errSecItemNotFound
+                    ? .success(())
+                    : .failure(KeychainError(status: status, operation: "delete"))
+            }
+
+            let data = Data(value.utf8)
+            let attributes: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            ]
+
+            // Update first; SecItemAdd fails with errSecDuplicateItem on an existing entry.
+            let status = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
+            if status == errSecItemNotFound {
+                let addStatus = SecItemAdd(base.merging(attributes) { _, new in new } as CFDictionary, nil)
+                if addStatus == errSecDuplicateItem {
+                    let retryStatus = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
+                    return retryStatus == errSecSuccess
+                        ? .success(())
+                        : .failure(KeychainError(status: retryStatus, operation: "update"))
+                }
+                return addStatus == errSecSuccess
+                    ? .success(())
+                    : .failure(KeychainError(status: addStatus, operation: "add"))
+            }
+            return status == errSecSuccess
                 ? .success(())
-                : .failure(KeychainError(status: status, operation: "delete"))
+                : .failure(KeychainError(status: status, operation: "update"))
         }
-
-        let data = Data(value.utf8)
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
-        ]
-
-        // Update first; SecItemAdd fails with errSecDuplicateItem on an existing entry.
-        let status = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            let addStatus = SecItemAdd(base.merging(attributes) { _, new in new } as CFDictionary, nil)
-            return addStatus == errSecSuccess
-                ? .success(())
-                : .failure(KeychainError(status: addStatus, operation: "add"))
-        }
-        return status == errSecSuccess
-            ? .success(())
-            : .failure(KeychainError(status: status, operation: "update"))
     }
 }
 
-enum KeychainError: Error, CustomStringConvertible {
+enum KeychainError: Error, Sendable, CustomStringConvertible {
     case osStatus(OSStatus, operation: String)
 
     init(status: OSStatus, operation: String) {

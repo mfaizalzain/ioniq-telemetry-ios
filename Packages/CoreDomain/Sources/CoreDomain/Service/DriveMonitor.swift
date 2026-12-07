@@ -18,8 +18,11 @@ public struct Fix: Sendable, Equatable {
         let earthRadiusM = 6_371_000.0
         let dLat = (other.lat - lat) * .pi / 180
         let dLon = (other.lon - lon) * .pi / 180
-        let a = sin(dLat / 2) * sin(dLat / 2)
-            + cos(lat * .pi / 180) * cos(other.lat * .pi / 180) * sin(dLon / 2) * sin(dLon / 2)
+        let a = min(
+            sin(dLat / 2) * sin(dLat / 2)
+                + cos(lat * .pi / 180) * cos(other.lat * .pi / 180) * sin(dLon / 2) * sin(dLon / 2),
+            1.0
+        )
         return earthRadiusM * 2 * atan2(sqrt(a), sqrt(1 - a))
     }
 }
@@ -243,16 +246,19 @@ public final class DriveMonitor {
 
         if fix.at != previous.at {
             let dtSeconds = fix.at.timeIntervalSince(previous.at)
-            if dtSeconds > 0 {
-                let kph = Float(previous.distance(to: fix) / dtSeconds * 3.6)
-                // Two near-simultaneous fixes with a few metres of GPS jitter can
-                // compute to hundreds of km/h — enough to flip a parked car to
-                // `.driving` for the whole stale window. Cap at a figure no E-GMP
-                // car can reach so jitter reads as a plausible-but-high speed, not
-                // as motion evidence.
-                let clamped = min(kph, Self.maxPlausibleKph)
-                lastSpeedKph = (clamped.isFinite && clamped >= 0) ? clamped : 0
+            guard dtSeconds > 0 else {
+                // Out-of-order fix: ignore without overwriting previousFix.
+                return lastSpeedKph
             }
+            let kph = Float(previous.distance(to: fix) / dtSeconds * 3.6)
+            // Two near-simultaneous fixes with a few metres of GPS jitter can
+            // compute to hundreds of km/h — enough to flip a parked car to
+            // `.driving` for the whole stale window. Discard implausible speeds
+            // instead of clamping so GPS jitter never reads as motion.
+            guard kph.isFinite, kph >= 0, kph <= Self.maxPlausibleKph else {
+                return lastSpeedKph
+            }
+            lastSpeedKph = kph
             previousFix = fix
             return lastSpeedKph
         }
@@ -298,7 +304,9 @@ public final class DriveMonitor {
 
         if moved {
             lastMovementAt = frame.now
-            movementEvents += 1
+            if frame.connected {
+                movementEvents += 1
+            }
         }
     }
 

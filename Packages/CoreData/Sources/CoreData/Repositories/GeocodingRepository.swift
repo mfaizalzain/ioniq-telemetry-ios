@@ -49,10 +49,10 @@ public final class GeocodingRepository: Sendable {
         let prefs = preferences.currentPreferences
         let useGoogle = prefs.routingProvider == .googleMaps || prefs.googlePoiSearch
 
-        if useGoogle, let key = prefs.googleMapsApiKey, !key.isEmpty {
+        if useGoogle, let key = prefs.googleMapsApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             return try await googleSearch(trimmed, near: near, key: key)
         }
-        if let key = prefs.orsApiKey, !key.isEmpty, prefs.routingProvider == .openRouteService {
+        if let key = prefs.orsApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty, prefs.routingProvider == .openRouteService {
             return try await orsSearch(trimmed, near: near, key: key)
         }
         return try await appleMapsSearch(trimmed, near: near)
@@ -94,9 +94,9 @@ public final class GeocodingRepository: Sendable {
     // MARK: - OpenRouteService (Pelias)
 
     private func orsSearch(_ query: String, near: LatLon?, key: String) async throws -> [PlaceResult] {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         var components = URLComponents(string: "https://api.openrouteservice.org/geocode/search")!
         var items: [URLQueryItem] = [
-            .init(name: "api_key", value: key),
             .init(name: "text", value: query),
             .init(name: "size", value: "10")
         ]
@@ -105,11 +105,22 @@ public final class GeocodingRepository: Sendable {
             items.append(.init(name: "focus.point.lon", value: String(near.lon)))
         }
         components.queryItems = items
+        guard let url = components.url else {
+            throw RoutingError.provider("Could not build place search request.")
+        }
 
-        let (data, _) = try await session.dataWithRetry(from: components.url!)
-        let response = try JSONDecoder().decode(PeliasResponse.self, from: data)
+        var request = URLRequest(url: url)
+        request.setValue(trimmedKey, forHTTPHeaderField: "Authorization")
 
-        return response.features.compactMap { feature in
+        let (data, response) = try await session.dataWithRetry(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw RoutingError.provider(
+                HTTPStatusMessage.describe(subject: "Place search", status: http.statusCode)
+            )
+        }
+        let responseBody = try JSONDecoder().decode(PeliasResponse.self, from: data)
+
+        return responseBody.features.compactMap { feature in
             guard feature.geometry.coordinates.count >= 2 else { return nil }
             let properties = feature.properties
             return PlaceResult(
@@ -125,10 +136,11 @@ public final class GeocodingRepository: Sendable {
     // MARK: - Google Places
 
     private func googleSearch(_ query: String, near: LatLon?, key: String) async throws -> [PlaceResult] {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
+        request.setValue(trimmedKey, forHTTPHeaderField: "X-Goog-Api-Key")
         request.setValue(
             "places.id,places.displayName,places.formattedAddress,places.location",
             forHTTPHeaderField: "X-Goog-FieldMask"
@@ -145,8 +157,8 @@ public final class GeocodingRepository: Sendable {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        PlacesUsageCounter.shared.record()
         let (data, response) = try await session.dataWithRetry(for: request)
+        PlacesUsageCounter.shared.record()
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw RoutingError.provider(
                 "Google Places rejected the request (HTTP \(http.statusCode)). Enable \"Places API (New)\" on the key."
@@ -180,8 +192,8 @@ public final class GeocodingRepository: Sendable {
         }
         let search = MKLocalSearch(request: request)
         let response = try await search.start()
-        return response.mapItems.map { item in
-            let loc = item.placemark.location?.coordinate
+        return response.mapItems.compactMap { item in
+            guard let loc = item.placemark.location?.coordinate else { return nil }
             return PlaceResult(
                 id: UUID().uuidString,
                 name: item.name ?? query,
@@ -190,7 +202,7 @@ public final class GeocodingRepository: Sendable {
                     item.placemark.administrativeArea,
                     item.placemark.country
                 ].compactMap { $0 }.joined(separator: ", "),
-                location: LatLon(lat: loc?.latitude ?? 0, lon: loc?.longitude ?? 0)
+                location: LatLon(lat: loc.latitude, lon: loc.longitude)
             )
         }
     }

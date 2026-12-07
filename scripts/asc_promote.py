@@ -149,14 +149,23 @@ def version(version_string: str | None) -> dict:
         state = row["attributes"].get("appStoreState")
         if state in {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"}:
             return row
-    return sorted(rows, key=lambda r: r["attributes"].get("versionString", ""))[-1]
+    def _ver_key(row: dict) -> tuple[int, ...]:
+        parts = []
+        for p in str(row["attributes"].get("versionString", "")).split("."):
+            try:
+                parts.append(int(p))
+            except ValueError:
+                parts.append(0)
+        return tuple(parts)
+
+    return sorted(rows, key=_ver_key)[-1]
 
 
 def localizations(version_id: str) -> list[dict]:
     data = call(
         "GET",
         f"/appStoreVersions/{version_id}/appStoreVersionLocalizations"
-        "?fields[appStoreVersionLocalizations]=locale,whatsNew&limit=50",
+        "?fields[appStoreVersionLocalizations]=locale,description,keywords,promotionalText,supportUrl,marketingUrl,whatsNew&limit=50",
     )
     return data.get("data", [])
 
@@ -185,7 +194,10 @@ def notes_from_args(args) -> dict[str, str]:
     text = getattr(args, "notes_text", "") or ""
     if text:
         locale = getattr(args, "notes_lang", "") or "en-US"
-        return {locale: text.replace("\\n", "\n")}
+        rendered = text.replace("\\n", "\n")
+        if len(rendered) > MAX_NOTE_CHARS:
+            sys.exit(f"--notes-text for {locale} is {len(rendered)} chars (max {MAX_NOTE_CHARS}).")
+        return {locale: rendered}
     return read_notes(args.notes_dir)
 
 
@@ -366,15 +378,21 @@ def cmd_submit(args) -> None:
 
 # --- release: create a version record and submit it -------------------------
 
-def _screenshot_bytes(shot: dict, tok: str) -> bytes:
-    """Download an existing screenshot through its template URL."""
+def _screenshot_bytes(shot: dict) -> bytes:
+    """Download an existing screenshot through its public Apple CDN template URL."""
     asset = shot["attributes"].get("imageAsset") or {}
     template = asset.get("templateUrl")
     if not template:
         sys.exit(f"screenshot {shot['id']} has no imageAsset.templateUrl")
-    url = template.replace("{w}", str(asset.get("width", 0))).replace("{h}", str(asset.get("height", 0)))
+    file_name = str(shot["attributes"].get("fileName") or "screenshot.png")
+    ext = os.path.splitext(file_name)[1].lstrip(".").lower() or "png"
+    url = (
+        template
+        .replace("{w}", str(asset.get("width", 0)))
+        .replace("{h}", str(asset.get("height", 0)))
+        .replace("{f}", ext)
+    )
     req = urllib.request.Request(url)
-    req.add_header("Authorization", f"Bearer {tok}")
     with urllib.request.urlopen(req, timeout=180) as resp:
         return resp.read()
 
@@ -431,8 +449,14 @@ def cmd_release(args) -> None:
         sets = call("GET", f"/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets"
                            "?include=appScreenshots&limit=50", tok=tok)
         for st in sets.get("data", []):
+            shot_ids = {
+                r2.get("id")
+                for r2 in st.get("relationships", {}).get("appScreenshots", {}).get("data", [])
+            }
             src_sets[f"{loc['attributes']['locale']}|{st['attributes'].get('screenshotDisplayType')}"] = (
-                st, [i for i in sets.get("included", []) if i["type"] == "appScreenshots"])
+                st,
+                [i for i in sets.get("included", []) if i["type"] == "appScreenshots" and i["id"] in shot_ids],
+            )
 
     if args.dry_run:
         print(f"DRY RUN — version {target}: {len(src_locs)} localization(s) "
@@ -484,7 +508,14 @@ def cmd_release(args) -> None:
                 continue
             existing = have_by_type.get(dtype)
             if existing:
-                count = len([i for i in have.get("included", []) if i["type"] == "appScreenshots"])
+                existing_ids = {
+                    r2.get("id")
+                    for r2 in existing.get("relationships", {}).get("appScreenshots", {}).get("data", [])
+                }
+                count = len([
+                    i for i in have.get("included", [])
+                    if i["type"] == "appScreenshots" and i["id"] in existing_ids
+                ])
                 if count >= len(shots):
                     print(f"  {dtype}: {count} screenshots already present, skipping")
                     continue
@@ -497,7 +528,7 @@ def cmd_release(args) -> None:
                                                          "id": tgt["id"]}}}}
                 }, tok)["data"]["id"]
             for shot in shots:
-                _upload_screenshot(set_id, shot, _screenshot_bytes(shot, tok), tok)
+                _upload_screenshot(set_id, shot, _screenshot_bytes(shot), tok)
             print(f"  {dtype}: copied {len(shots)} screenshots")
 
     existing_detail = call("GET", f"/appStoreVersions/{vid}/appStoreReviewDetail", tok=tok).get("data")

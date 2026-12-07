@@ -1,9 +1,10 @@
 @preconcurrency import CarPlay
 import Combine
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreRouting
 import Foundation
+import UIKit
 
 /// Owns the CarPlay template stack and keeps it fed with live data.
 ///
@@ -57,6 +58,14 @@ final class CarPlayCoordinator {
     /// Learned consumption from recent trip history, or nil when insufficient data.
     /// Mirrors Android Auto's learnedConsumptionKwhPer100Km in ChargerReach.kt.
     private var learnedConsumption: Float?
+    private var lastLearnedConsumptionAt = Date.distantPast
+    private static let learnedConsumptionRefreshInterval: TimeInterval = 5 * 60
+
+    /// In-flight async tasks tracked so `stop()` and `setPoiDestination(_:)` can cancel them.
+    private var nearbyRefreshTask: Task<Void, Never>?
+    private var rangeCheckTask: Task<Void, Never>?
+    private var poiPoolTask: Task<Void, Never>?
+    private var occupancyTask: Task<Void, Never>?
 
     /// Last batch of fetched chargers, so we can re-rank on telemetry updates
     /// without re-fetching from the API.
@@ -135,15 +144,28 @@ final class CarPlayCoordinator {
     // MARK: - Lifecycle
 
     func start() {
-        let tabBar = CPTabBarTemplate(templates: [
-            statusTemplate,
-            chargingTemplate,
-            chargersTemplate,
-            planTemplate,
-            tripsTemplate
-        ])
+        statusTemplate.tabTitle = String(localized: "Vehicle")
+        statusTemplate.tabImage = UIImage(systemName: "car.fill")
+        chargingTemplate.tabTitle = String(localized: "Charging")
+        chargingTemplate.tabImage = UIImage(systemName: "bolt.fill")
+        chargersTemplate.tabTitle = String(localized: "Chargers")
+        chargersTemplate.tabImage = UIImage(systemName: "ev.charger.fill") ?? UIImage(systemName: "bolt.car.fill")
+        planTemplate.tabTitle = String(localized: "Plan")
+        planTemplate.tabImage = UIImage(systemName: "map.fill")
+        tripsTemplate.tabTitle = String(localized: "Trips")
+        tripsTemplate.tabImage = UIImage(systemName: "list.bullet")
+
+        // CarPlay's carplay-charging entitlement caps the tab bar at 4 tabs; respect
+        // the runtime maximum and include charging details in the Vehicle tab when
+        // the Charging tab would overflow.
+        let maxTabs = CarPlayLimits.usableLimit(CPTabBarTemplate.maximumTabCount, fallback: 4)
+        let preferredTabs: [CPTemplate] = maxTabs >= 5
+            ? [statusTemplate, chargingTemplate, chargersTemplate, planTemplate, tripsTemplate]
+            : [statusTemplate, chargersTemplate, planTemplate, tripsTemplate]
+        let tabBar = CPTabBarTemplate(templates: CarPlayLimits.clamp(preferredTabs, to: maxTabs))
         interfaceController.setRootTemplate(tabBar, animated: true, completion: nil)
 
+        refreshLearnedConsumption(force: true)
         refreshStatus()
         refreshCharging()
         reloadTrips()
@@ -184,6 +206,16 @@ final class CarPlayCoordinator {
         refreshNearbyData()
     }
 
+    /// Called after `AppServices.initialize()` completes so preferences and
+    /// entitlements loaded asynchronously are immediately reflected.
+    func refreshAfterInitialize() {
+        refreshLearnedConsumption(force: true)
+        refreshStatus()
+        refreshCharging()
+        reloadTrips()
+        reloadPlan()
+    }
+
     func stop() {
         cancellables.removeAll()
         occupancyTimer?.invalidate()
@@ -192,6 +224,16 @@ final class CarPlayCoordinator {
         nearbyRefreshTimer = nil
         rangeCheckTimer?.invalidate()
         rangeCheckTimer = nil
+        nearbyRefreshTask?.cancel()
+        nearbyRefreshTask = nil
+        nearbyRefreshInFlight = false
+        rangeCheckTask?.cancel()
+        rangeCheckTask = nil
+        rangeCheckInFlight = false
+        poiPoolTask?.cancel()
+        poiPoolTask = nil
+        occupancyTask?.cancel()
+        occupancyTask = nil
     }
 
     private func onTelemetry(_ sample: VehicleTelemetry) {
@@ -211,15 +253,26 @@ final class CarPlayCoordinator {
 
     // MARK: - Status
 
-    private func refreshStatus() {
-        // Compute learned consumption from recent trip history (matching Android Auto).
-        // Only the 60-day window matters — this runs every 2 s while CarPlay is active.
-        let cutoff = Date().addingTimeInterval(-learnedConsumptionWindow)
+    private func refreshLearnedConsumption(force: Bool = false) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastLearnedConsumptionAt) >= Self.learnedConsumptionRefreshInterval else {
+            return
+        }
+        lastLearnedConsumptionAt = now
+        let cutoff = now.addingTimeInterval(-learnedConsumptionWindow)
         learnedConsumption = (try? services.tripLog.trips(since: cutoff)).flatMap { trips in
             learnedConsumptionKwhPer100Km(trips: trips)
         }
+    }
+
+    private func refreshStatus() {
+        refreshLearnedConsumption()
 
         let soc = telemetry.socDisplay ?? telemetry.socBms
+        let usableKwh = Ioniq5RoutingConstants.usableKwhForProfile(
+            services.userPreferences.activeProfileId,
+            customKwh: services.userPreferences.customUsableBatteryKwh
+        )
         var items: [CPInformationItem] = [
             CPInformationItem(title: String(localized: "Charge"), detail: soc.map { String(format: "%.0f%%", $0) } ?? "—"),
             CPInformationItem(title: String(localized: "Range"), detail: estimatedRangeText),
@@ -228,6 +281,21 @@ final class CarPlayCoordinator {
             CPInformationItem(title: String(localized: "Pack temp"), detail: packTempText),
             CPInformationItem(title: String(localized: "Adapter"), detail: ConnectionLabel.text(for: connectionState))
         ]
+        if telemetry.isCharging {
+            let power = telemetry.powerKw.map { abs($0) }
+            let to80 = CarPlayMetrics.chargeTimeLabel(
+                socPercent: soc,
+                powerKw: power,
+                usableKwh: usableKwh,
+                isCharging: true,
+                targetSocPercent: 80,
+                reachedLabel: String(localized: "Reached")
+            )
+            items.append(CPInformationItem(
+                title: String(localized: "To 80%"),
+                detail: to80 == CarPlayMetrics.chargeTimeUnknown ? "—" : to80
+            ))
+        }
         if let live = consumptionEstimator.kwhPer100Km {
             items.append(CPInformationItem(
                 title: String(localized: "Live use"),
@@ -283,7 +351,12 @@ final class CarPlayCoordinator {
 
     private var packTempText: String {
         guard !telemetry.moduleTempsC.isEmpty else { return "—" }
-        return "\(telemetry.moduleTempsC.reduce(0, +) / telemetry.moduleTempsC.count)°C"
+        let avgC = Double(telemetry.moduleTempsC.reduce(0, +)) / Double(telemetry.moduleTempsC.count)
+        if services.userPreferences.unitSystem == .imperial {
+            let f = Int((avgC * 9 / 5 + 32).rounded())
+            return "\(f)°F"
+        }
+        return "\(Int(avgC.rounded()))°C"
     }
 
     private var lowTyres: String? {
@@ -296,7 +369,14 @@ final class CarPlayCoordinator {
         ]
             .filter { $0.1 < 220 }
         guard !low.isEmpty else { return nil }
-        return low.map { String(format: String(localized: "%@ %d kPa"), $0.0, Int($0.1)) }.joined(separator: ", ")
+        let isImperial = services.userPreferences.unitSystem == .imperial
+        return low.map { wheel, kpa in
+            if isImperial {
+                let psi = Int((Double(kpa) * 0.145038).rounded())
+                return String(format: String(localized: "%@ %d PSI"), wheel, psi)
+            }
+            return String(format: String(localized: "%@ %d kPa"), wheel, Int(kpa.rounded()))
+        }.joined(separator: ", ")
     }
 
     // MARK: - Charging
@@ -365,10 +445,11 @@ final class CarPlayCoordinator {
     private func refreshNearbyData() {
         guard !nearbyRefreshInFlight else { return }
         nearbyRefreshInFlight = true
-        Task { @MainActor [weak self] in
+        nearbyRefreshTask?.cancel()
+        nearbyRefreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.nearbyRefreshInFlight = false }
-            guard let center = await CarPlayLocation.shared.currentLocation() else { return }
+            guard let center = await CarPlayLocation.shared.currentLocation(), !Task.isCancelled else { return }
 
             let moved = self.lastOrigin.map {
                 approxDistanceKm($0, center) >= Self.nearbyMoveRefreshDistanceKm
@@ -382,10 +463,12 @@ final class CarPlayCoordinator {
             // driver's current position even when the charger search area is
             // reused. The status request is still centered on this fresh fix.
             self.lastOrigin = center
-            self.lastLiveStatus = await self.loadLiveStatus(
+            let liveStatus = await self.loadLiveStatus(
                 for: self.fetchedChargers,
                 center: center
             )
+            guard !Task.isCancelled else { return }
+            self.lastLiveStatus = liveStatus
             self.renderChargers(at: center)
         }
     }
@@ -470,6 +553,7 @@ final class CarPlayCoordinator {
                     from: $0,
                     origin: origin,
                     unitSystem: unitSystem,
+                    liveStatus: lastLiveStatus?[$0.charger.id],
                     onSetDestination: { [weak self] charger in
                         self?.setPoiDestination(charger)
                     }
@@ -483,8 +567,9 @@ final class CarPlayCoordinator {
 
     private func reloadTrips() {
         let unitSystem = services.userPreferences.unitSystem
-        let trips = (try? services.tripLog.trips(limit: 20)) ?? []
-        let items = trips.map { trip -> CPListItem in
+        let maxItems = CarPlayLimits.usableLimit(CPListTemplate.maximumItemCount, fallback: 12)
+        let trips = (try? services.tripLog.trips(limit: maxItems)) ?? []
+        let items = CarPlayLimits.clamp(trips, to: maxItems).map { trip -> CPListItem in
             let item = CPListItem(
                 text: trip.startTime.formatted(date: .abbreviated, time: .shortened),
                 detailText: String(
@@ -517,14 +602,27 @@ final class CarPlayCoordinator {
             return
         }
 
+        let maxItems = CarPlayLimits.usableLimit(CPListTemplate.maximumItemCount, fallback: 12)
+
         // Live arrival — the estimate refreshes in place on the telemetry tick;
         // the "—" placeholder is replaced as soon as SOC, position and a
         // consumption figure all exist.
         let liveItem = CPListItem(text: String(localized: "Live arrival"), detailText: "—")
         liveItem.isEnabled = false
         lastPlanLiveItem = liveItem
-        var items: [CPListItem] = [liveItem]
-        for (index, stop) in plan.stops.enumerated() {
+
+        let destination = CPListItem(
+            text: String(localized: "Destination"),
+            detailText: remainingDistanceText(for: plan)
+        )
+        destination.isEnabled = false
+        lastPlanDestinationItem = destination
+
+        // Reserve slots for Live arrival and Destination so the Destination row is
+        // never silently dropped by CarPlay's list item cap.
+        var items: [CPListItem] = maxItems >= 2 ? [liveItem] : []
+        let maxStops = max(maxItems - 2, 0)
+        for (index, stop) in plan.stops.prefix(maxStops).enumerated() {
             let item = CPListItem(
                 text: "\(index + 1). \(stop.charger.name)",
                 detailText: String(
@@ -539,12 +637,6 @@ final class CarPlayCoordinator {
             item.isEnabled = false
             items.append(item)
         }
-        let destination = CPListItem(
-            text: String(localized: "Destination"),
-            detailText: remainingDistanceText(for: plan)
-        )
-        destination.isEnabled = false
-        lastPlanDestinationItem = destination
         items.append(destination)
 
         planTemplate.updateSections([CPListSection(items: items)])
@@ -589,27 +681,31 @@ final class CarPlayCoordinator {
     /// destination takes precedence while a plan is active.
     @MainActor
     func setPoiDestination(_ charger: Charger) {
-        poiDestination = LatLon(lat: charger.lat, lon: charger.lon)
+        let dest = LatLon(lat: charger.lat, lon: charger.lon)
+        poiDestination = dest
         poiDestinationName = charger.name
         lastRangeAlertKey = nil
         lastRangeAlertAt = .distantPast
         // Judge with the near pool immediately; the far-end pool (cached or
         // freshly fetched) triggers a second, better-informed check.
         scheduleRangeCheck()
-        Task {
-            guard let dest = poiDestination else { return }
+        poiPoolTask?.cancel()
+        poiPoolTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             let key = String(format: "%.3f,%.3f", dest.lat, dest.lon)
-            if let cached = destinationPoolCache[key] {
-                destinationPool = cached
-                scheduleRangeCheck()
+            if let cached = self.destinationPoolCache[key] {
+                guard !Task.isCancelled, self.poiDestination == dest else { return }
+                self.destinationPool = cached
+                self.scheduleRangeCheck()
                 return
             }
             // Fetch the far end once, so the suggestion pool covers chargers
             // between here and there, not just the 25 km ring already loaded.
-            let pool = (try? await services.chargers.chargersNear(center: dest, radiusKm: 35)) ?? []
-            destinationPoolCache[key] = pool
-            destinationPool = pool
-            scheduleRangeCheck()
+            let pool = (try? await self.services.chargers.chargersNear(center: dest, radiusKm: 35)) ?? []
+            guard !Task.isCancelled, self.poiDestination == dest else { return }
+            self.destinationPoolCache[key] = pool
+            self.destinationPool = pool
+            self.scheduleRangeCheck()
         }
     }
 
@@ -617,7 +713,8 @@ final class CarPlayCoordinator {
     private func scheduleRangeCheck() {
         guard !rangeCheckInFlight else { return }
         rangeCheckInFlight = true
-        Task { @MainActor [weak self] in
+        rangeCheckTask?.cancel()
+        rangeCheckTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.rangeCheckInFlight = false }
             await self.checkRange()
@@ -648,7 +745,13 @@ final class CarPlayCoordinator {
         } else if let destEstimate = arrival.destination {
             predictedArrival = destEstimate.predictedArrivalSocPercent
         } else {
-            predictedArrival = soc - Float(next.distanceKm) / Float(usableKwh) * consumption * 100
+            guard let fallbackArrival = CarPlayMetrics.arrivalSocPercent(
+                socPercent: soc,
+                driveKm: Double(next.distanceKm),
+                usableKwh: usableKwh,
+                consumptionKwhPer100Km: Double(consumption)
+            ) else { return }
+            predictedArrival = fallbackArrival
         }
         guard predictedArrival < services.userPreferences.targetArrivalSocPercent else { return }
 
@@ -747,36 +850,62 @@ final class CarPlayCoordinator {
         destination: NextDestination,
         predictedArrivalSocPercent: Float
     ) async {
+        guard !Task.isCancelled else { return }
         let arrival = Int(predictedArrivalSocPercent.rounded())
         let label = destination.name
-        var lines: [String]
+        let titleVariants: [String]
         var navigateAction: CPAlertAction?
 
+        // CPAlertTemplate displays a SINGLE string chosen from titleVariants
+        // (longest that fits the head unit), so each variant must be a complete
+        // message ordered longest-to-shortest.
         if let stop = advice.suggestedStop {
             let chargerName = stop.charger.name
             if stop.reachesDestination {
-                lines = [
-                    String(format: String(localized: "%@ is out of reach on this charge — arrive ~%d%%."), label, arrival),
+                titleVariants = [
                     String(
-                        format: String(localized: "Charge at %@: arrive ~%d%%, %d min, then arrive at %d%%."),
+                        format: String(localized: "%@ out of reach (~%d%%). Charge %d min at %@ (arrive ~%d%%, dest %d%%)."),
+                        label,
+                        arrival,
+                        stop.chargeMinutes,
                         chargerName,
                         Int(stop.arriveSocPercent),
-                        stop.chargeMinutes,
                         Int(stop.arriveDestinationSocPercent)
+                    ),
+                    String(
+                        format: String(localized: "%@ out of reach (~%d%%). Charge %d min at %@."),
+                        label,
+                        arrival,
+                        stop.chargeMinutes,
+                        chargerName
+                    ),
+                    String(
+                        format: String(localized: "Charge at %@ (%d min)"),
+                        chargerName,
+                        stop.chargeMinutes
                     )
                 ]
             } else {
-                lines = [
-                    String(format: String(localized: "%@ is out of reach — arrive ~%d%%."), label, arrival),
+                titleVariants = [
                     String(
-                        format: String(localized: "Even after %@ you'd arrive at %d%%. Consider another stop."),
+                        format: String(localized: "%@ out of reach (~%d%%). Even after %@ you'd arrive at %d%%. Consider another stop."),
+                        label,
+                        arrival,
                         chargerName,
                         Int(stop.arriveDestinationSocPercent)
-                    )
+                    ),
+                    String(
+                        format: String(localized: "%@ out of reach (~%d%%). Stop at %@ first."),
+                        label,
+                        arrival,
+                        chargerName
+                    ),
+                    String(localized: "Low range — charge sooner")
                 ]
             }
             let charger = stop.charger
-            navigateAction = CPAlertAction(title: String(localized: "Navigate"), style: .default, handler: { _ in
+            navigateAction = CPAlertAction(title: String(localized: "Navigate"), style: .default, handler: { [weak self] _ in
+                self?.interfaceController.dismissTemplate(animated: true, completion: nil)
                 Task { @MainActor in
                     MapsNavigation.navigate(
                         to: LatLon(lat: charger.lat, lon: charger.lon),
@@ -786,9 +915,18 @@ final class CarPlayCoordinator {
                 }
             })
         } else {
-            lines = [
-                String(format: String(localized: "%@ is out of reach on this charge — arrive ~%d%%."), label, arrival),
-                String(localized: "Nothing nearby can extend your range. Charge sooner.")
+            titleVariants = [
+                String(
+                    format: String(localized: "%@ is out of reach (~%d%%). Nothing nearby can extend your range — charge sooner."),
+                    label,
+                    arrival
+                ),
+                String(
+                    format: String(localized: "%@ out of reach (~%d%%). Charge sooner."),
+                    label,
+                    arrival
+                ),
+                String(localized: "Low range — charge sooner")
             ]
         }
 
@@ -797,7 +935,16 @@ final class CarPlayCoordinator {
             self?.interfaceController.dismissTemplate(animated: true, completion: nil)
         }))
 
-        let alert = CPAlertTemplate(titleVariants: lines, actions: actions)
+        let alert = CPAlertTemplate(titleVariants: titleVariants, actions: actions)
+        await presentAlert(alert)
+    }
+
+    private func presentAlert(_ alert: CPAlertTemplate) async {
+        guard !Task.isCancelled else { return }
+        if interfaceController.presentedTemplate != nil {
+            _ = try? await interfaceController.dismissTemplate(animated: false)
+        }
+        guard !Task.isCancelled else { return }
         _ = try? await interfaceController.presentTemplate(alert, animated: true)
     }
 
@@ -1041,46 +1188,74 @@ final class CarPlayCoordinator {
     }
 
     private func checkOccupancy() {
-        // Per-drive opt-in from the phone's drive-start prompt. Without it this
-        // poller stays silent: no Places calls (billed to the user's key), no
-        // alerts, even with a plan and a key in place.
-        guard services.activePlan.currentOccupancyTrackingEnabled else { return }
-        guard let plan = lastPlan,
-              let first = plan.stops.first,
+        // Per-drive opt-in from the phone's drive-start prompt, gated on Pro and
+        // a Google API key. Without all of these the poller stays silent.
+        guard services.isPro,
+              services.activePlan.currentOccupancyTrackingEnabled,
+              let plan = lastPlan,
               let apiKey = services.userPreferences.googleMapsApiKey,
               !apiKey.isEmpty else { return }
-        guard first.charger.id != lastAlertedStopId else { return }
 
-        Task { [weak self] in
+        // Check the next unpassed stop along the route, not always the first stop.
+        let alongKm: Float
+        if let position = CarPlayLocation.shared.freshFix {
+            let routePoints = services.activePlan.currentRoutePoints
+            if !routePoints.isEmpty {
+                let (projected, _) = RouteGeo.projectOntoRoute(
+                    points: routePoints,
+                    lat: position.lat,
+                    lon: position.lon,
+                    totalKm: plan.totalDistanceKm
+                )
+                alongKm = projected
+            } else {
+                alongKm = 0
+            }
+        } else {
+            alongKm = 0
+        }
+
+        guard let nextStop = plan.stops.first(where: { $0.distanceFromOriginKm > alongKm }) else { return }
+        guard nextStop.charger.id != lastAlertedStopId else { return }
+
+        let remainingKm = max(Double(nextStop.distanceFromOriginKm - alongKm), 0)
+        occupancyTask?.cancel()
+        occupancyTask = Task { @MainActor [weak self] in
             guard let self else { return }
             guard let statuses = try? await self.services.occupancy.matchedStatuses(
-                for: [first.charger],
-                center: LatLon(lat: first.charger.lat, lon: first.charger.lon),
+                for: [nextStop.charger],
+                center: LatLon(lat: nextStop.charger.lat, lon: nextStop.charger.lon),
                 radiusM: 800,
                 apiKey: apiKey
             ),
-            let matched = statuses[first.charger.id],
+            !Task.isCancelled,
+            let matched = statuses[nextStop.charger.id],
                   matched.isOccupied else { return }
 
-            self.lastAlertedStopId = first.charger.id
+            self.lastAlertedStopId = nextStop.charger.id
             let distance = CarPlayMetrics.formatDistance(
-                km: Double(first.distanceFromOriginKm),
+                km: remainingKm,
                 unitSystem: self.services.userPreferences.unitSystem
             )
             let alert = CPAlertTemplate(
                 titleVariants: [
-                    String(localized: "Next stop is full"),
                     String(
-                        format: String(localized: "%@ is %@ away and has no available connectors."),
-                        first.charger.name,
+                        format: String(localized: "%@ (%@ away) is full — no available connectors."),
+                        nextStop.charger.name,
                         distance
-                    )
+                    ),
+                    String(
+                        format: String(localized: "%@ is full (%@ away)."),
+                        nextStop.charger.name,
+                        distance
+                    ),
+                    String(localized: "Next stop is full")
                 ],
                 actions: [CPAlertAction(title: String(localized: "OK"), style: .default, handler: { [weak self] _ in
                     self?.interfaceController.dismissTemplate(animated: true, completion: nil)
                 })]
             )
-            try? await self.interfaceController.presentTemplate(alert, animated: true)
+            await self.presentAlert(alert)
         }
     }
 

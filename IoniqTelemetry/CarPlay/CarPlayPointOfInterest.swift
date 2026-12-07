@@ -24,13 +24,19 @@ enum CarPlayPointOfInterest {
         from candidate: ChargerCandidate,
         origin: LatLon,
         unitSystem: UnitSystem = .metric,
+        liveStatus: ChargerLiveStatus? = nil,
         onSetDestination: (@MainActor (Charger) -> Void)? = nil
     ) -> CPPointOfInterest {
         let charger = candidate.charger
         let coordinate = CLLocationCoordinate2D(latitude: charger.lat, longitude: charger.lon)
         let mapItem = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         mapItem.name = charger.name
-        let detail = subtitle(for: candidate, origin: origin, unitSystem: unitSystem)
+        let detail = subtitle(
+            for: candidate,
+            origin: origin,
+            unitSystem: unitSystem,
+            liveStatus: liveStatus
+        )
 
         let poi = CPPointOfInterest(
             location: mapItem,
@@ -73,7 +79,8 @@ enum CarPlayPointOfInterest {
     private static func subtitle(
         for candidate: ChargerCandidate,
         origin: LatLon,
-        unitSystem: UnitSystem
+        unitSystem: UnitSystem,
+        liveStatus: ChargerLiveStatus? = nil
     ) -> String {
         let charger = candidate.charger
         var parts: [String] = []
@@ -85,6 +92,15 @@ enum CarPlayPointOfInterest {
             km: distanceKm(origin, charger),
             unitSystem: unitSystem
         ))
+        if let liveStatus {
+            if liveStatus.isFull {
+                parts.append(String(localized: "Full"))
+            } else if liveStatus.total > 0 {
+                parts.append(String(format: String(localized: "%d/%d free"), liveStatus.available, liveStatus.total))
+            } else {
+                parts.append(String(format: String(localized: "%d free"), liveStatus.available))
+            }
+        }
         if let arrival = candidate.arrivalSoc {
             switch candidate.reach {
             case .comfortable:
@@ -119,6 +135,8 @@ final class CarPlayLocation: NSObject, CLLocationManagerDelegate {
 
     private let manager = CLLocationManager()
     private var continuations: [CheckedContinuation<LatLon?, Never>] = []
+    private var timeoutTask: Task<Void, Never>?
+    private static let locationTimeoutSeconds: UInt64 = 10
 
     override init() {
         super.init()
@@ -144,10 +162,23 @@ final class CarPlayLocation: NSObject, CLLocationManagerDelegate {
         }
 
         let fresh = await withCheckedContinuation { continuation in
+            let shouldRequest = continuations.isEmpty
             continuations.append(continuation)
-            manager.requestLocation()
+            if shouldRequest {
+                startTimeout()
+                manager.requestLocation()
+            }
         }
         return fresh
+    }
+
+    private func startTimeout() {
+        timeoutTask?.cancel()
+        timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.locationTimeoutSeconds * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.resume(nil)
+        }
     }
 
     /// The latest fresh fix, synchronously — for surfaces that render on a
@@ -158,6 +189,8 @@ final class CarPlayLocation: NSObject, CLLocationManagerDelegate {
     }
 
     private func resume(_ value: LatLon?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
         let pending = continuations
         continuations.removeAll()
         pending.forEach { $0.resume(returning: value) }
@@ -170,5 +203,21 @@ final class CarPlayLocation: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         Task { @MainActor in self.resume(nil) }
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in
+            guard !self.continuations.isEmpty else { return }
+            switch self.manager.authorizationStatus {
+            case .authorizedAlways, .authorizedWhenInUse:
+                self.manager.requestLocation()
+            case .denied, .restricted:
+                self.resume(nil)
+            case .notDetermined:
+                break
+            @unknown default:
+                self.resume(nil)
+            }
+        }
     }
 }

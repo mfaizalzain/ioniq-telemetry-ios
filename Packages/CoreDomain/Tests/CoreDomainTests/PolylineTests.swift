@@ -45,5 +45,7 @@ struct PolylineTests {
     func handlesBadInput() {
         #expect(Polyline.decode("", is3D: false).isEmpty)
         #expect(Polyline.decode("_", is3D: false).isEmpty)
+        #expect(Polyline.decode("   ", is3D: false).isEmpty)
+        #expect(Polyline.decode("00", is3D: false).isEmpty)
     }
 }

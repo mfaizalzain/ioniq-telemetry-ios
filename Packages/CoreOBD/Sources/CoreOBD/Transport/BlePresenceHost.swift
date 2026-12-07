@@ -55,6 +55,12 @@ public final class BlePresenceHost: NSObject, @unchecked Sendable {
     /// the request itself, and `AppServices` re-arms from the saved address on
     /// every launch.
     private var armedIdentifier: UUID?
+    /// Retained while a standing `central.connect` is outstanding; CoreBluetooth
+    /// cancels a pending connect as soon as its `CBPeripheral` is deallocated.
+    private var armedPeripheral: CBPeripheral?
+    /// Peripherals handed off to `queue` for cancellation without capturing
+    /// non-Sendable `CBPeripheral` references across `@Sendable` closures.
+    private var peripheralsToCancel: [CBPeripheral] = []
 
     /// A link that arrived before the app finished wiring its handler up.
     /// `willRestoreState` is delivered within milliseconds of the manager being
@@ -122,7 +128,12 @@ public final class BlePresenceHost: NSObject, @unchecked Sendable {
     /// - Returns: true when the request was issued or queued for `poweredOn`.
     @discardableResult
     public func arm(identifier: UUID) -> Bool {
-        lock.withLock { armedIdentifier = identifier }
+        lock.withLock {
+            armedIdentifier = identifier
+            if armedPeripheral?.identifier != identifier {
+                armedPeripheral = nil
+            }
+        }
         queue.async { [weak self] in self?.connectArmedPeripheral() }
         return true
     }
@@ -131,17 +142,33 @@ public final class BlePresenceHost: NSObject, @unchecked Sendable {
     /// hand, and when the adapter is forgotten: someone who taps Disconnect should
     /// not be reconnected a minute later by a request they cannot see.
     public func disarm() {
-        let identifier = lock.withLock { () -> UUID? in
+        let (identifier, hasPendingCancel) = lock.withLock { () -> (UUID?, Bool) in
             let id = armedIdentifier
             armedIdentifier = nil
-            return id
+            var queued = false
+            if let peripheral = armedPeripheral {
+                peripheralsToCancel.append(peripheral)
+                armedPeripheral = nil
+                queued = true
+            }
+            return (id, queued)
         }
-        guard let identifier else { return }
+        guard identifier != nil || hasPendingCancel else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            for peripheral in self.central.retrievePeripherals(withIdentifiers: [identifier])
-            where peripheral.state != .disconnected {
+            let toCancel = self.lock.withLock { () -> [CBPeripheral] in
+                let items = self.peripheralsToCancel
+                self.peripheralsToCancel.removeAll()
+                return items
+            }
+            for peripheral in toCancel where peripheral.state != .disconnected {
                 self.central.cancelPeripheralConnection(peripheral)
+            }
+            if let identifier {
+                for peripheral in self.central.retrievePeripherals(withIdentifiers: [identifier])
+                where peripheral.state != .disconnected && !toCancel.contains(where: { $0 === peripheral }) {
+                    self.central.cancelPeripheralConnection(peripheral)
+                }
             }
         }
     }
@@ -159,14 +186,35 @@ public final class BlePresenceHost: NSObject, @unchecked Sendable {
             // iOS has never seen this identifier — the saved address belongs to a
             // different install or the adapter was replaced. Drop the request
             // rather than holding one that can never complete.
-            lock.withLock { armedIdentifier = nil }
+            lock.withLock {
+                armedIdentifier = nil
+                armedPeripheral = nil
+            }
             return
         }
         // No peripheral delegate here: the host only needs the *central* callbacks
         // (didConnect / didDisconnect). Service discovery belongs to the transport
         // that adopts the link.
-        if target.state != .connected {
-            central.connect(target, options: nil)
+        if target.state == .connected {
+            let delegate = lock.withLock { () -> CBCentralManagerDelegate? in
+                armedIdentifier = nil
+                armedPeripheral = nil
+                return forwarding
+            }
+            if let delegate {
+                delegate.centralManager?(central, didConnect: target)
+            } else {
+                deliver(AdapterLink(peripheral: target, identifier: target.identifier))
+            }
+        } else {
+            let shouldConnect = lock.withLock { () -> Bool in
+                guard armedIdentifier == identifier else { return false }
+                armedPeripheral = target
+                return true
+            }
+            if shouldConnect {
+                central.connect(target, options: nil)
+            }
         }
     }
 
@@ -187,7 +235,12 @@ public final class BlePresenceHost: NSObject, @unchecked Sendable {
     /// that is switched off leaves the request pending rather than failing, so this
     /// only runs for genuine failures and does not spin.
     private func reissueIfArmed(_ peripheral: CBPeripheral) {
-        guard lock.withLock({ armedIdentifier == peripheral.identifier }) else { return }
+        let shouldConnect = lock.withLock { () -> Bool in
+            guard armedIdentifier == peripheral.identifier else { return false }
+            armedPeripheral = peripheral
+            return true
+        }
+        guard shouldConnect else { return }
         central.connect(peripheral, options: nil)
     }
 }
@@ -216,13 +269,19 @@ extension BlePresenceHost: CBCentralManagerDelegate {
             let link = AdapterLink(peripheral: peripheral, identifier: peripheral.identifier)
             if peripheral.state == .connected {
                 // Fully restored: there is nothing left for iOS to do.
-                lock.withLock { armedIdentifier = nil }
+                lock.withLock {
+                    armedIdentifier = nil
+                    armedPeripheral = nil
+                }
                 deliver(link)
             } else {
                 // Restored as a pending request. Keep it armed so the link is
                 // completed whenever the adapter powers up, and let the same
                 // delivery path take over if it is already reachable.
-                lock.withLock { armedIdentifier = peripheral.identifier }
+                lock.withLock {
+                    armedIdentifier = peripheral.identifier
+                    armedPeripheral = peripheral
+                }
                 if central.state == .poweredOn {
                     central.connect(peripheral, options: nil)
                 }
@@ -234,6 +293,7 @@ extension BlePresenceHost: CBCentralManagerDelegate {
         let delegate = lock.withLock { () -> CBCentralManagerDelegate? in
             // The link is up, so no standing request is outstanding any more.
             armedIdentifier = nil
+            armedPeripheral = nil
             return forwarding
         }
         if let delegate {

@@ -3,7 +3,7 @@ import CoreDomain
 import Foundation
 import SwiftData
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 // MARK: - Mock
 
@@ -489,5 +489,78 @@ struct BackupRepositoryTests {
 
         let summary = try await freshRepo.restore(from: stripped)
         #expect(summary.settingsRestored == false)
+    }
+
+    @Test("exportToPersistentFile omits API keys and pretty printing, and excludes directory from backup")
+    func autoBackupOmitsSecretsAndExcludesFromBackup() throws {
+        var prefs = UserPreferences()
+        prefs.googleMapsApiKey = "secret-gmaps"
+        prefs.geminiApiKey = "secret-gemini"
+        prefs.orsApiKey = "secret-ors"
+        prefs.deepseekApiKey = "secret-deepseek"
+        prefs.openChargeMapApiKey = "secret-ocm"
+
+        let (repo, _, mockPrefs) = makeRepository(prefs: prefs)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("autobackup-sec-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileURL = try repo.exportToPersistentFile(preferences: mockPrefs.current, directory: tempDir)
+        let text = try String(contentsOf: fileURL, encoding: .utf8)
+
+        #expect(!text.contains("\n"), "auto-backup should omit pretty printing")
+        #expect(!text.contains("secret-gmaps"))
+        #expect(!text.contains("secret-gemini"))
+        #expect(!text.contains("secret-ors"))
+        #expect(!text.contains("secret-deepseek"))
+        #expect(!text.contains("secret-ocm"))
+
+        let resourceValues = try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(resourceValues.isExcludedFromBackup == true)
+    }
+
+    @Test("exportAutoBackupFile rejects path traversal stamps and overwrites existing destination")
+    func exportAutoBackupFileValidationAndOverwrite() throws {
+        let (repo, _, mockPrefs) = makeRepository()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("autobackup-copy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileURL = try repo.exportToPersistentFile(preferences: mockPrefs.current, directory: tempDir)
+        let stamp = fileURL.lastPathComponent
+            .replacingOccurrences(of: "ioniq-telemetry-auto-", with: "")
+            .replacingOccurrences(of: ".json", with: "")
+
+        let dest = tempDir.appendingPathComponent("share-copy.json")
+        try Data("old".utf8).write(to: dest)
+
+        #expect(BackupRepository.exportAutoBackupFile(stamp: "../evil", from: tempDir, to: dest) == false)
+        #expect(BackupRepository.exportAutoBackupFile(stamp: "a/b", from: tempDir, to: dest) == false)
+        #expect(BackupRepository.exportAutoBackupFile(stamp: stamp, from: tempDir, to: dest) == true)
+        #expect(try Data(contentsOf: dest) == Data(contentsOf: fileURL))
+    }
+
+    @Test("restore tolerates missing optional/defaulted fields on backup entities")
+    func restoreToleratesSparseEntities() async throws {
+        let sparseJson = """
+        {
+          "formatVersion": 2,
+          "trips": [{ "id": "sparse-trip" }],
+          "chargeSessions": [{ "id": "sparse-charge" }],
+          "savedPlans": [{ "id": "sparse-plan" }],
+          "savedPlaces": [{ "id": "sparse-place" }]
+        }
+        """.data(using: .utf8)!
+
+        let (repo, context, _) = makeRepository()
+        let summary = try await repo.restore(from: sparseJson)
+
+        #expect(summary.trips == 1)
+        #expect(summary.chargeSessions == 1)
+        #expect(summary.savedTrips == 1)
+        #expect(summary.savedPlaces == 1)
+        #expect(try context.fetch(FetchDescriptor<TripEntity>()).first?.id == "sparse-trip")
+        #expect(try context.fetch(FetchDescriptor<ChargeSessionEntity>()).first?.chargeType == "DC")
+        #expect(try context.fetch(FetchDescriptor<SavedPlaceEntity>()).first?.category == "CUSTOM")
     }
 }

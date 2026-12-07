@@ -56,20 +56,41 @@ public enum Ioniq5Constants {
         SupportedVehicle(id: "gv60_77", make: .genesis, model: "GV60", year: 2023, usableKwh: 77.4, obdProfileId: "gv60_77kwh", displayName: "GV60"),
     ]
 
+    /// Legacy OBD profile IDs from older installs / Android catalog → CoreDomain catalog IDs.
+    private static let legacyToVehicle: [String: String] = [
+        "ioniq5_84kwh":      "ioniq5_84",
+        "ioniq5_2022_77kwh": "ioniq5_2022_77",
+        "ioniq5_2021_72kwh": "ioniq5_2022_72",
+        "ioniq5_2021_68kwh": "ioniq5_2022_72",
+        "ioniq5_63kwh":      "ioniq6_2022_63",
+        "ioniq5_2022_58kwh": "ioniq5_2022_58",
+    ]
+
+    /// Resolve a legacy OBD profile ID or catalog ID to a canonical vehicle catalog ID.
+    public static func resolveVehicleId(_ id: String) -> String {
+        legacyToVehicle[id] ?? id
+    }
+
+    private static func vehicle(for id: String) -> SupportedVehicle? {
+        let resolved = resolveVehicleId(id)
+        return allVehicles.first { $0.id == resolved }
+            ?? allVehicles.first { $0.obdProfileId == resolved || $0.obdProfileId == id }
+    }
+
     public static func vehicleNameFor(_ profileId: String) -> String {
-        allVehicles.first { $0.obdProfileId == profileId }?.displayName
-            ?? allVehicles.first { $0.id == profileId }?.displayName
-            ?? "E-GMP"
+        vehicle(for: profileId)?.displayName ?? "E-GMP"
     }
 
     public static func usableKwhForProfile(_ profileId: String, customKwh: Float? = nil) -> Float {
         if let customKwh, customKwh > 0 { return customKwh }
-        // Match by catalog id OR obdProfileId — the routing layer passes the active
-        // OBD profile id (e.g. "ioniq5_84kwh"), which is not a catalog id. Without
-        // the obdProfileId arm an 84 kWh owner got the 77.4 kWh default in the
-        // range/charge math.
-        return allVehicles.first { $0.id == profileId || $0.obdProfileId == profileId }?.usableKwh
-            ?? 77.4 // default
+        // Match by resolved catalog id OR obdProfileId — the routing layer passes the active
+        // OBD profile id (e.g. "ioniq5_84kwh") or a legacy id, which is not a catalog id.
+        return vehicle(for: profileId)?.usableKwh ?? 77.4 // default
+    }
+
+    /// Resolve any catalog vehicle id, legacy id, or OBD profile id to its OBD profile id.
+    public static func obdProfileIdFor(_ profileId: String) -> String? {
+        vehicle(for: profileId)?.obdProfileId
     }
 }
 
@@ -89,14 +110,13 @@ public extension Ioniq5Constants {
         "gv60_77kwh"
     ]
 
-    /// Resolves any catalog vehicle id *or* OBD profile id to the bundled decoder
-    /// profile that can read it. Returns nil only for ids outside the catalog.
+    /// Resolves any catalog vehicle id *or* OBD profile id (including legacy IDs)
+    /// to the bundled decoder profile that can read it. Returns nil only for ids
+    /// outside the catalog.
     static func decoderProfileAsset(for id: String) -> String? {
         if bundledProfileAssets.contains(id) { return id }
 
-        let vehicle = allVehicles.first { $0.id == id }
-            ?? allVehicles.first { $0.obdProfileId == id }
-        guard let vehicle else { return nil }
+        guard let vehicle = vehicle(for: id) else { return nil }
 
         // The 84 kWh pack has a distinct cell count, so it keeps its own profile.
         if vehicle.usableKwh >= 84 && vehicle.make != .genesis { return "ioniq5_84kwh" }

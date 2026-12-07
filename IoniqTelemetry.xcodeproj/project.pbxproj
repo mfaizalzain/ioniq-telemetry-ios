@@ -53,7 +53,7 @@
 		BABC7C03FA75D309033AE7FC /* CarPlayCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEE9272FAB694E0E7A2E71E6 /* CarPlayCoordinator.swift */; };
 		BC4FC850E415F1E32168B495 /* BatteryHealthReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B24E658A0630C85D5EADB297 /* BatteryHealthReportView.swift */; };
 		BEC154E380F88BD73F911422 /* NotificationActionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDF661EBC86597CE9E53BC93 /* NotificationActionHandler.swift */; };
-		C806C545266A393FF6046E31 /* CoreData in Frameworks */ = {isa = PBXBuildFile; productRef = CE94BDBFAE6356B793FDC1B5 /* CoreData */; };
+		C806C545266A393FF6046E31 /* CorePersistence in Frameworks */ = {isa = PBXBuildFile; productRef = 92574CADD69CC320133AAB0C /* CorePersistence */; };
 		CD14EF3A45BD2BABB770F360 /* TripsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17DA8DC491CA28199554CE44 /* TripsViewModel.swift */; };
 		D367EF32920B8BBA7A9066E0 /* AIDigestSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DAFDDF866DA9EAF02A85E40 /* AIDigestSection.swift */; };
 		DA711EE94721F86CDFC4F3D2 /* Speech.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1025A4ECE56E6140DA4895E4 /* Speech.framework */; };
@@ -153,7 +153,7 @@
 			files = (
 				FA542286530179946F914549 /* CoreOBD in Frameworks */,
 				24C8D39662D6A39F7ACFB79F /* CoreDomain in Frameworks */,
-				C806C545266A393FF6046E31 /* CoreData in Frameworks */,
+				C806C545266A393FF6046E31 /* CorePersistence in Frameworks */,
 				86FD1D0BE18C53A9F2D136FC /* CoreRouting in Frameworks */,
 				DE5B89219B64A8133FF439A2 /* CoreUI in Frameworks */,
 				602315C0596033975E43E07F /* CoreBluetooth.framework in Frameworks */,
@@ -441,7 +441,7 @@
 			packageProductDependencies = (
 				4B422C736FBB62FCA4883CB1 /* CoreOBD */,
 				8BB3F88CBE4887CACB9E40B8 /* CoreDomain */,
-				CE94BDBFAE6356B793FDC1B5 /* CoreData */,
+				92574CADD69CC320133AAB0C /* CorePersistence */,
 				361EBE86862C04F207736117 /* CoreRouting */,
 				B5D04FA331DABD94427A1A3F /* CoreUI */,
 			);
@@ -477,9 +477,9 @@
 			mainGroup = C8552EFF225ABAD148A49A9D;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				2D42D33C55F2F2A6D57B2F6F /* XCLocalSwiftPackageReference "Packages/CoreData" */,
 				F92371F4E8AA2129F9927212 /* XCLocalSwiftPackageReference "Packages/CoreDomain" */,
 				0B213F7FFAEC68AAF233E810 /* XCLocalSwiftPackageReference "Packages/CoreOBD" */,
+				2D42D33C55F2F2A6D57B2F6F /* XCLocalSwiftPackageReference "Packages/CoreData" */,
 				600E7DEE553549174A822352 /* XCLocalSwiftPackageReference "Packages/CoreRouting" */,
 				CA2C471130AA19D855390F40 /* XCLocalSwiftPackageReference "Packages/CoreUI" */,
 			);
@@ -608,7 +608,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = S232V5F699;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -629,7 +629,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				ITSAppUsesNonExemptEncryption = NO;
-				MARKETING_VERSION = 1.0.11;
+				MARKETING_VERSION = 1.0.12;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -695,7 +695,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = S232V5F699;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -710,7 +710,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				ITSAppUsesNonExemptEncryption = NO;
-				MARKETING_VERSION = 1.0.11;
+				MARKETING_VERSION = 1.0.12;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -756,7 +756,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = S232V5F699;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -777,7 +777,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				ITSAppUsesNonExemptEncryption = NO;
-				MARKETING_VERSION = 1.0.11;
+				MARKETING_VERSION = 1.0.12;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -946,13 +946,13 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = CoreDomain;
 		};
+		92574CADD69CC320133AAB0C /* CorePersistence */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CorePersistence;
+		};
 		B5D04FA331DABD94427A1A3F /* CoreUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = CoreUI;
-		};
-		CE94BDBFAE6356B793FDC1B5 /* CoreData */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = CoreData;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

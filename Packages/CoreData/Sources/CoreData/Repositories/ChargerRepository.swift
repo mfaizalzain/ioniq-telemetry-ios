@@ -19,8 +19,6 @@ public final class ChargerRepository: @unchecked Sendable {
     private let source: @Sendable () -> ChargerSource
     private let googleApiKey: @Sendable () -> String
     private let session: URLSession
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
 
     private let _servingCachedData = CurrentValueSubject<Bool, Never>(false)
     public var servingCachedData: AnyPublisher<Bool, Never> {
@@ -121,10 +119,14 @@ public final class ChargerRepository: @unchecked Sendable {
 
     public func chargersAlongRoute(routePoints: [LatLon], corridorKm: Double = 5.0) async throws -> [Charger] {
         guard !routePoints.isEmpty else { return [] }
-        let minLat = routePoints.map(\.lat).min()! - corridorKm / 111.0
-        let maxLat = routePoints.map(\.lat).max()! + corridorKm / 111.0
-        let minLon = routePoints.map(\.lon).min()! - corridorKm / 85.0
-        let maxLon = routePoints.map(\.lon).max()! + corridorKm / 85.0
+        let rawMinLat = routePoints.map(\.lat).min()!
+        let rawMaxLat = routePoints.map(\.lat).max()!
+        let midLat = (rawMinLat + rawMaxLat) / 2.0
+        let kmPerLon = 111.0 * max(cos(midLat * .pi / 180.0), 0.2)
+        let minLat = rawMinLat - corridorKm / 111.0
+        let maxLat = rawMaxLat + corridorKm / 111.0
+        let minLon = routePoints.map(\.lon).min()! - corridorKm / kmPerLon
+        let maxLon = routePoints.map(\.lon).max()! + corridorKm / kmPerLon
 
         let chargers = try await loadArea(
             minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon,
@@ -154,6 +156,49 @@ public final class ChargerRepository: @unchecked Sendable {
 
     // MARK: - Private
 
+    private struct ChargerRowData: Sendable {
+        let id: String
+        let name: String
+        let address: String?
+        let lat: Double
+        let lon: Double
+        let geohash: String
+        let maxPowerKw: Float
+        let connectorsJson: String
+        let `operator`: String?
+        let isOperational: Bool
+        let pricePerKwh: Float?
+        let cachedAt: Date
+        let isRestricted: Bool
+        let usageTypeId: Int?
+        let usageCost: String?
+
+        func makeEntity() -> ChargerEntity {
+            ChargerEntity(
+                id: id,
+                name: name,
+                address: address,
+                lat: lat,
+                lon: lon,
+                geohash: geohash,
+                maxPowerKw: maxPowerKw,
+                connectorsJson: connectorsJson,
+                operator: `operator`,
+                isOperational: isOperational,
+                pricePerKwh: pricePerKwh,
+                cachedAt: cachedAt,
+                isRestricted: isRestricted,
+                usageTypeId: usageTypeId,
+                usageCost: usageCost
+            )
+        }
+    }
+
+    private struct CachedBoxSnapshot: Sendable {
+        let chargers: [Charger]
+        let oldestCachedAt: Date?
+    }
+
     private func loadArea(
         minLat: Double,
         minLon: Double,
@@ -167,16 +212,20 @@ public final class ChargerRepository: @unchecked Sendable {
         let currentSource = source()
         let wantedPrefixes = Self.sourcePrefixes(currentSource)
         // A source switch forces the next fetch even when rows look fresh.
+        // Only clear the flag once a refresh actually succeeds.
         let sourceChanged = _sourceChanged.value
-        _sourceChanged.value = false
 
-        let cached = try cachedInBox(prefixes: prefixes, minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon)
-        let currentSourceRows = cached.filter { entity in
-            wantedPrefixes.contains { entity.id.hasPrefix($0) }
-        }
+        let initial = try await cachedSnapshotInBox(
+            prefixes: prefixes,
+            minLat: minLat,
+            minLon: minLon,
+            maxLat: maxLat,
+            maxLon: maxLon,
+            wantedPrefixes: wantedPrefixes
+        )
         // Match Android: one old row means the covered area is stale. Using the
         // newest row can leave a partially stale Plan result on screen.
-        let oldest = currentSourceRows.map(\.cachedAt).min()
+        let oldest = initial.oldestCachedAt
         let stale = forceRefresh ||
             sourceChanged ||
             oldest == nil ||
@@ -193,20 +242,48 @@ public final class ChargerRepository: @unchecked Sendable {
                         minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon
                     )
                 case .appleMaps:
-                    try await refreshAppleMaps(centers: appleCenters)
+                    do {
+                        try await refreshAppleMaps(centers: appleCenters)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        _servingCachedData.value = true
+                        throw error
+                    }
                 case .combined:
                     // OCM and Apple Maps are independent providers: if OCM
                     // fails, Apple Maps can still fill the box so the user
                     // isn't left with nothing.
-                    do { try await refreshArea(minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon) }
-                    catch { refreshError = error }
-                    try await refreshAppleMaps(centers: appleCenters)
+                    var ocmError: (any Error)?
+                    var appleError: (any Error)?
+                    do {
+                        try await refreshArea(minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        ocmError = error
+                    }
+
+                    do {
+                        try await refreshAppleMaps(centers: appleCenters)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        appleError = error
+                    }
+
+                    if ocmError == nil || appleError == nil {
+                        try await deduplicateCombined(
+                            minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon
+                        )
+                        _servingCachedData.value = false
+                    } else {
+                        _servingCachedData.value = true
+                        throw ocmError ?? appleError!
+                    }
                 }
-                // Deduplicate combined results: Apple Maps duplicates close to OCM
-                // entries are removed, keeping OCM's richer data.
-                if currentSource == .combined {
-                    try deduplicateCombined()
-                }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 // Same-source cached data can still be useful during an outage,
                 // but rows from another provider must never be shown as results
@@ -220,21 +297,60 @@ public final class ChargerRepository: @unchecked Sendable {
             // This matches Android: same-source cached rows remain usable, while
             // a source switch with no rows stays empty instead of displaying
             // unrelated old-provider results.
-            let after = try cachedInBox(prefixes: prefixes, minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon)
-            let preferred = after.filter { entity in
-                wantedPrefixes.contains { entity.id.hasPrefix($0) }
-            }
-            if preferred.isEmpty { throw refreshError }
-            return preferred.map(entityToDomain)
+            let after = try await cachedSnapshotInBox(
+                prefixes: prefixes,
+                minLat: minLat,
+                minLon: minLon,
+                maxLat: maxLat,
+                maxLon: maxLon,
+                wantedPrefixes: wantedPrefixes
+            )
+            if after.chargers.isEmpty { throw refreshError }
+            return after.chargers
         }
 
-        // Clean refresh (or fresh cache): the current source's rows are the
-        // truth, and any other provider's leftover rows stay hidden.
+        // Clean refresh (or fresh cache): clear pending source-change flag,
+        // mark data as fresh, and return only the current source's rows.
+        if sourceChanged {
+            _sourceChanged.value = false
+        }
         _servingCachedData.value = false
-        let fresh = try cachedInBox(prefixes: prefixes, minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon)
-        return fresh
-            .filter { entity in wantedPrefixes.contains { entity.id.hasPrefix($0) } }
-            .map(entityToDomain)
+        let fresh = try await cachedSnapshotInBox(
+            prefixes: prefixes,
+            minLat: minLat,
+            minLon: minLon,
+            maxLat: maxLat,
+            maxLon: maxLon,
+            wantedPrefixes: wantedPrefixes
+        )
+        return fresh.chargers
+    }
+
+    private func cachedSnapshotInBox(
+        prefixes: Set<String>,
+        minLat: Double,
+        minLon: Double,
+        maxLat: Double,
+        maxLon: Double,
+        wantedPrefixes: [String]
+    ) async throws -> CachedBoxSnapshot {
+        try await MainActor.run {
+            let rows = try cachedInBox(
+                prefixes: prefixes,
+                minLat: minLat,
+                minLon: minLon,
+                maxLat: maxLat,
+                maxLon: maxLon
+            )
+            let filtered = rows.filter { entity in
+                wantedPrefixes.contains { entity.id.hasPrefix($0) }
+            }
+            let oldest = filtered.map(\.cachedAt).min()
+            return CachedBoxSnapshot(
+                chargers: filtered.map(entityToDomain),
+                oldestCachedAt: oldest
+            )
+        }
     }
 
     /// All cached rows inside the box, deduplicated by id.
@@ -277,7 +393,7 @@ public final class ChargerRepository: @unchecked Sendable {
     }
 
     private func refreshArea(minLat: Double, minLon: Double, maxLat: Double, maxLon: Double) async throws {
-        let key = apiKey().trimmingCharacters(in: .whitespaces)
+        let key = apiKey().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
             _servingCachedData.value = true
             throw ChargerError.missingApiKey
@@ -287,29 +403,34 @@ public final class ChargerRepository: @unchecked Sendable {
         components.queryItems = [
             .init(name: "output", value: "json"),
             .init(name: "maxresults", value: "500"),
-            .init(name: "boundingbox", value: "(\(minLat),\(minLon)),(\(maxLat),\(maxLon))"),
-            .init(name: "key", value: key)
+            .init(name: "boundingbox", value: "(\(minLat),\(minLon)),(\(maxLat),\(maxLon))")
         ]
         guard let url = components.url else { throw ChargerError.badRequest }
+        var request = URLRequest(url: url)
+        request.setValue(key, forHTTPHeaderField: "X-API-Key")
 
         do {
-            let (data, response) = try await session.dataWithRetry(from: url)
+            let (data, response) = try await session.dataWithRetry(for: request)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 _servingCachedData.value = true
                 throw ChargerError.httpStatus(http.statusCode)
             }
-            let pois = try decoder.decode([OCMPoi].self, from: data)
+            let pois = try JSONDecoder().decode([OCMPoi].self, from: data)
             let now = Date()
+            let rows = pois.compactMap { poiToRowData($0, now: now) }
 
-            let entities = pois.compactMap { poiToEntity($0, now: now) }
-            try replaceCachedRows(
-                in: minLat...maxLat,
-                lon: minLon...maxLon,
-                sourcePrefix: "ocm-",
-                with: entities
-            )
-            try modelContext.save()
+            try await MainActor.run {
+                try replaceCachedRows(
+                    in: minLat...maxLat,
+                    lon: minLon...maxLon,
+                    sourcePrefix: "ocm-",
+                    with: rows.map { $0.makeEntity() }
+                )
+                try modelContext.save()
+            }
             _servingCachedData.value = false
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as ChargerError {
             throw error
         } catch {
@@ -327,11 +448,19 @@ public final class ChargerRepository: @unchecked Sendable {
         sourcePrefix: String,
         with entities: [ChargerEntity]
     ) throws {
-        let cached = try modelContext.fetch(FetchDescriptor<ChargerEntity>())
-        for entity in cached where
-            entity.id.hasPrefix(sourcePrefix) &&
-            latitude.contains(entity.lat) &&
-            longitude.contains(entity.lon) {
+        let minLat = latitude.lowerBound
+        let maxLat = latitude.upperBound
+        let minLon = longitude.lowerBound
+        let maxLon = longitude.upperBound
+        let descriptor = FetchDescriptor<ChargerEntity>(
+            predicate: #Predicate {
+                $0.lat >= minLat && $0.lat <= maxLat &&
+                $0.lon >= minLon && $0.lon <= maxLon &&
+                $0.id.starts(with: sourcePrefix)
+            }
+        )
+        let cached = try modelContext.fetch(descriptor)
+        for entity in cached {
             modelContext.delete(entity)
         }
         for entity in entities { modelContext.insert(entity) }
@@ -419,23 +548,32 @@ public final class ChargerRepository: @unchecked Sendable {
         maxLat: Double,
         maxLon: Double
     ) async throws {
-        let key = googleApiKey().trimmingCharacters(in: .whitespaces)
+        let key = googleApiKey().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
             _servingCachedData.value = true
             throw ChargerError.missingGoogleKey
         }
         let now = Date()
         var inserted = 0
-        var fetchedEntities: [ChargerEntity] = []
+        var fetchedRows: [ChargerRowData] = []
         var lastError: (any Error)?
 
         for tile in googleTiles(minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon) {
+            try Task.checkCancellation()
             do {
-                let entities = try await fetchGoogleCircle(
+                let rows = try await fetchGoogleCircle(
                     center: tile.center, radiusM: tile.radiusM, key: key, now: now
                 )
-                inserted += entities.count
-                fetchedEntities.append(contentsOf: entities)
+                inserted += rows.count
+                fetchedRows.append(contentsOf: rows)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as ChargerError {
+                lastError = error
+                if case .googleHttpStatus(let code) = error,
+                   code == 401 || code == 403 || code == 429 {
+                    break
+                }
             } catch {
                 // One tile failing shouldn't discard the tiles that worked.
                 lastError = error
@@ -443,25 +581,29 @@ public final class ChargerRepository: @unchecked Sendable {
         }
 
         var seenIds = Set<String>()
-        let uniqueFetchedEntities = fetchedEntities.filter { seenIds.insert($0.id).inserted }
+        let uniqueFetchedRows = fetchedRows.filter { seenIds.insert($0.id).inserted }
 
         if inserted == 0, let lastError {
             _servingCachedData.value = true
             throw lastError
         }
-        if lastError == nil {
-            try replaceCachedRows(
-                in: minLat...maxLat,
-                lon: minLon...maxLon,
-                sourcePrefix: "gp-",
-                with: uniqueFetchedEntities
-            )
-        } else {
-            // Preserve old rows when one tile failed, but still retain successful
-            // tile results for the next query.
-            for entity in uniqueFetchedEntities { modelContext.insert(entity) }
+        let hadPartialFailure = lastError != nil
+        try await MainActor.run {
+            let entities = uniqueFetchedRows.map { $0.makeEntity() }
+            if !hadPartialFailure {
+                try replaceCachedRows(
+                    in: minLat...maxLat,
+                    lon: minLon...maxLon,
+                    sourcePrefix: "gp-",
+                    with: entities
+                )
+            } else {
+                // Preserve old rows when one tile failed, but still retain successful
+                // tile results for the next query.
+                for entity in entities { modelContext.insert(entity) }
+            }
+            try modelContext.save()
         }
-        try modelContext.save()
         _servingCachedData.value = false
     }
 
@@ -470,7 +612,7 @@ public final class ChargerRepository: @unchecked Sendable {
         radiusM: Double,
         key: String,
         now: Date
-    ) async throws -> [ChargerEntity] {
+    ) async throws -> [ChargerRowData] {
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchNearby")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -481,7 +623,7 @@ public final class ChargerRepository: @unchecked Sendable {
             "places.id,places.displayName,places.formattedAddress,places.location,places.evChargeOptions",
             forHTTPHeaderField: "X-Goog-FieldMask"
         )
-        request.httpBody = try encoder.encode(PlacesNearbyRequest(
+        request.httpBody = try JSONEncoder().encode(PlacesNearbyRequest(
             includedTypes: ["electric_vehicle_charging_station"],
             maxResultCount: Self.googleMaxResults,
             locationRestriction: .init(circle: .init(
@@ -491,13 +633,16 @@ public final class ChargerRepository: @unchecked Sendable {
         ))
 
         do {
-            PlacesUsageCounter.shared.record()
             let (data, response) = try await session.dataWithRetry(for: request)
+            // Recorded only after receiving a response so failed/offline requests aren't counted.
+            PlacesUsageCounter.shared.record()
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw ChargerError.googleHttpStatus(http.statusCode)
             }
-            let decoded = try decoder.decode(PlacesNearbyResponse.self, from: data)
-            return decoded.places.compactMap { placeToEntity($0, now: now) }
+            let decoded = try JSONDecoder().decode(PlacesNearbyResponse.self, from: data)
+            return decoded.places.compactMap { placeToRowData($0, now: now) }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as ChargerError {
             throw error
         } catch {
@@ -505,7 +650,7 @@ public final class ChargerRepository: @unchecked Sendable {
         }
     }
 
-    private func placeToEntity(_ place: PlacesNearbyResponse.Place, now: Date) -> ChargerEntity? {
+    private func placeToRowData(_ place: PlacesNearbyResponse.Place, now: Date) -> ChargerRowData? {
         guard let id = place.id,
               let lat = place.location?.latitude,
               let lon = place.location?.longitude
@@ -520,9 +665,9 @@ public final class ChargerRepository: @unchecked Sendable {
                 count: entry.count ?? 1
             )
         }
-        let connectorsJson = (try? encoder.encode(connectors)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let connectorsJson = (try? JSONEncoder().encode(connectors)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
 
-        return ChargerEntity(
+        return ChargerRowData(
             id: "gp-\(id)",
             name: place.displayName?.text ?? "Charger",
             address: place.formattedAddress,
@@ -581,7 +726,7 @@ public enum ChargerError: LocalizedError {
 
 // MARK: - Mapping
 
-    private func poiToEntity(_ poi: OCMPoi, now: Date) -> ChargerEntity? {
+    private func poiToRowData(_ poi: OCMPoi, now: Date) -> ChargerRowData? {
         guard let id = poi.ID,
               let lat = poi.AddressInfo?.Latitude,
               let lon = poi.AddressInfo?.Longitude
@@ -593,7 +738,7 @@ public enum ChargerError: LocalizedError {
             return Connector(type: type, powerKw: Float(c.PowerKW ?? 0), count: c.Quantity ?? 1)
         }
 
-        let connectorsJson = (try? encoder.encode(connectors)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let connectorsJson = (try? JSONEncoder().encode(connectors)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         let maxPower = connections.compactMap(\.PowerKW).max() ?? 0
         let isRestricted = ChargerAccess.isRestricted(
             usageTypeId: poi.UsageType?.ID,
@@ -613,7 +758,7 @@ public enum ChargerError: LocalizedError {
             }
         }()
 
-        return ChargerEntity(
+        return ChargerRowData(
             id: "ocm-\(id)",
             name: poi.AddressInfo?.Title ?? "Charger",
             address: address,
@@ -635,7 +780,7 @@ public enum ChargerError: LocalizedError {
     private func entityToDomain(_ entity: ChargerEntity) -> Charger {
         let connectors: [Connector] = {
             if let data = entity.connectorsJson.data(using: .utf8),
-               let decoded = try? decoder.decode([Connector].self, from: data) {
+               let decoded = try? JSONDecoder().decode([Connector].self, from: data) {
                 return decoded
             }
             return []
@@ -667,18 +812,26 @@ public enum ChargerError: LocalizedError {
 
     // MARK: - Helpers
 
-    /// Best-effort parse of an OCM cost string like "£0.45/kWh" → 0.45.
-    private func parsePricePerKwh(_ cost: String?) -> Float? {
+    /// Best-effort parse of an OCM cost string like "£0.45/kWh" or "€0,45/kWh" → 0.45.
+    /// Checks for a numeric per-kWh rate before falling back to "free", so strings
+    /// like "Free parking, £0.50/kWh" resolve to 0.50 rather than 0.
+    func parsePricePerKwh(_ cost: String?) -> Float? {
         guard let cost, !cost.isEmpty else { return nil }
-        if cost.localizedCaseInsensitiveContains("free") { return 0 }
 
-        let pattern = #"([\d.]+)\s*(?:€|\$|£|USD|EUR|GBP)?.*kwh"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
-        let range = NSRange(cost.startIndex..., in: cost)
-        guard let match = regex.firstMatch(in: cost, range: range),
-              let captureRange = Range(match.range(at: 1), in: cost)
-        else { return nil }
-        return Float(cost[captureRange])
+        let pattern = #"(\d+(?:[.,]\d+)?)\s*(?:(?:€|\$|£|USD|EUR|GBP|RM|MYR)\s*)?(?:(?:/|\bper\b)\s*)?kwh\b"#
+        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+            let range = NSRange(cost.startIndex..., in: cost)
+            if let match = regex.firstMatch(in: cost, range: range),
+               let captureRange = Range(match.range(at: 1), in: cost) {
+                let normalized = cost[captureRange].replacingOccurrences(of: ",", with: ".")
+                if let value = Float(normalized) {
+                    return value
+                }
+            }
+        }
+
+        if cost.localizedCaseInsensitiveContains("free") { return 0 }
+        return nil
     }
 
     public func approxDistanceKm(_ a: LatLon, _ b: LatLon) -> Double {
@@ -689,13 +842,25 @@ public enum ChargerError: LocalizedError {
 
     // MARK: - Apple Maps
 
+    private struct AppleMapsItemData: Sendable {
+        let id: String
+        let name: String
+        let address: String?
+        let lat: Double
+        let lon: Double
+    }
+
     /// Searches for EV chargers near each centre point via MKLocalSearch and
     /// persists results (name, address, location only — Apple's POI data has
     /// no pricing, connector type or operator information).
     private func refreshAppleMaps(centers: [LatLon]) async throws {
         let now = Date()
-        var inserted = 0
+        var discovered: [AppleMapsItemData] = []
+        var succeededCenters = 0
+        var lastError: (any Error)?
+
         for center in centers {
+            try Task.checkCancellation()
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = "EV charger"
             request.region = MKCoordinateRegion(
@@ -705,41 +870,59 @@ public enum ChargerError: LocalizedError {
             )
             request.resultTypes = [.pointOfInterest]
             let search = MKLocalSearch(request: request)
-            let response = try? await search.start()
-            guard let items = response?.mapItems else { continue }
-            for item in items {
-                guard let loc = item.placemark.location else { continue }
-                let lat = loc.coordinate.latitude
-                let lon = loc.coordinate.longitude
-                let name = item.name ?? "EV Charger"
-                // Build the address from the placemark the way OCM does
-                // ("Street, Town"): Apple's POI results carry full address
-                // fields, so storing nil here hides them from every list row.
-                let address = Self.appleAddress(from: item.placemark)
-                let id = "apple-\(Geohash.encode(lat: lat, lon: lon, precision: 10))"
-                // Skip if already cached (dedup across tiles and future refreshes).
-                // Backfill the address when a cached entry lacks one — older
-                // Apple Maps entries were stored with address: nil and would
-                // otherwise never show a street address until the cache cleared.
+            do {
+                let response = try await search.start()
+                succeededCenters += 1
+                for item in response.mapItems {
+                    guard let loc = item.placemark.location else { continue }
+                    let lat = loc.coordinate.latitude
+                    let lon = loc.coordinate.longitude
+                    let name = item.name ?? "EV Charger"
+                    let address = Self.appleAddress(from: item.placemark)
+                    let id = "apple-\(Geohash.encode(lat: lat, lon: lon, precision: 10))"
+                    discovered.append(AppleMapsItemData(
+                        id: id, name: name, address: address, lat: lat, lon: lon
+                    ))
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as MKError where error.code == .placemarkNotFound {
+                succeededCenters += 1
+            } catch {
+                log.error("[ChargerRepo] Apple Maps search failed near (\(center.lat), \(center.lon)): \(error)")
+                lastError = error
+            }
+        }
+
+        if succeededCenters == 0, let lastError {
+            throw lastError
+        }
+
+        let itemsToPersist = discovered
+        let inserted: Int = try await MainActor.run {
+            var count = 0
+            for item in itemsToPersist {
+                let id = item.id
                 let existing = try modelContext.fetch(
                     FetchDescriptor<ChargerEntity>(
                         predicate: #Predicate { $0.id == id }
                     )
                 )
                 if let cached = existing.first {
-                    if cached.address == nil, let address {
+                    cached.cachedAt = now
+                    cached.name = item.name
+                    if let address = item.address {
                         cached.address = address
-                        cached.cachedAt = now
                     }
                     continue
                 }
                 let entity = ChargerEntity(
                     id: id,
-                    name: name,
-                    address: address,
-                    lat: lat,
-                    lon: lon,
-                    geohash: Geohash.encode(lat: lat, lon: lon, precision: 6),
+                    name: item.name,
+                    address: item.address,
+                    lat: item.lat,
+                    lon: item.lon,
+                    geohash: Geohash.encode(lat: item.lat, lon: item.lon, precision: 6),
                     maxPowerKw: 0,
                     connectorsJson: "[]",
                     operator: nil,
@@ -751,11 +934,12 @@ public enum ChargerError: LocalizedError {
                     usageCost: nil
                 )
                 modelContext.insert(entity)
-                inserted += 1
+                count += 1
             }
+            try modelContext.save()
+            return count
         }
         log.info("[ChargerRepo] Apple Maps: \(inserted) chargers found near \(centers.count) centre(s)")
-        try modelContext.save()
     }
 
     /// Formats an address from an Apple Maps placemark. MKPlacemark splits the
@@ -775,33 +959,57 @@ public enum ChargerError: LocalizedError {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    /// Removes Apple Maps entries that are within 200m of an OCM entry.
-    /// OCM has richer data (pricing, connectors), so Apple Maps duplicates
-    /// are dropped to keep results clean.
-    private func deduplicateCombined() throws {
-        let all = try modelContext.fetch(FetchDescriptor<ChargerEntity>())
-        let ocm = all.filter { $0.id.hasPrefix("ocm-") }
-        let apple = all.filter { $0.id.hasPrefix("apple-") }
-        var toDelete = Set<ChargerEntity>()
-        for a in apple {
-            for o in ocm {
-                let d = approxDistanceKm(
-                    LatLon(lat: a.lat, lon: a.lon),
-                    LatLon(lat: o.lat, lon: o.lon)
-                )
-                if d < 0.2 { // 200m
-                    toDelete.insert(a)
-                    break
+    /// Removes Apple Maps entries that are within 200m of an OCM entry in the
+    /// refreshed bounding box. OCM has richer data (pricing, connectors), so
+    /// Apple Maps duplicates are dropped to keep results clean.
+    private func deduplicateCombined(
+        minLat: Double,
+        minLon: Double,
+        maxLat: Double,
+        maxLon: Double
+    ) async throws {
+        let marginLat = 0.003
+        let midLat = (minLat + maxLat) / 2.0
+        let marginLon = 0.003 / max(cos(midLat * .pi / 180.0), 0.2)
+        let qMinLat = minLat - marginLat
+        let qMaxLat = maxLat + marginLat
+        let qMinLon = minLon - marginLon
+        let qMaxLon = maxLon + marginLon
+
+        let removedCount: Int = try await MainActor.run {
+            let descriptor = FetchDescriptor<ChargerEntity>(
+                predicate: #Predicate {
+                    $0.lat >= qMinLat && $0.lat <= qMaxLat &&
+                    $0.lon >= qMinLon && $0.lon <= qMaxLon
+                }
+            )
+            let scoped = try modelContext.fetch(descriptor)
+            let ocm = scoped.filter { $0.id.hasPrefix("ocm-") }
+            let apple = scoped.filter { $0.id.hasPrefix("apple-") }
+            var toDelete = Set<ChargerEntity>()
+            for a in apple {
+                for o in ocm {
+                    let d = approxDistanceKm(
+                        LatLon(lat: a.lat, lon: a.lon),
+                        LatLon(lat: o.lat, lon: o.lon)
+                    )
+                    if d < 0.2 { // 200m
+                        toDelete.insert(a)
+                        break
+                    }
                 }
             }
+            for entity in toDelete {
+                modelContext.delete(entity)
+            }
+            if !toDelete.isEmpty {
+                try modelContext.save()
+            }
+            return toDelete.count
         }
-        for entity in toDelete {
-            modelContext.delete(entity)
+        if removedCount > 0 {
+            log.info("[ChargerRepo] Dedup: removed \(removedCount) Apple Maps chargers near OCM entries")
         }
-        if !toDelete.isEmpty {
-            log.info("[ChargerRepo] Dedup: removed \(toDelete.count) Apple Maps chargers near OCM entries")
-        }
-        try modelContext.save()
     }
 }
 

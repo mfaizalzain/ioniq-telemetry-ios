@@ -1,6 +1,7 @@
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreUI
+import SwiftData
 import SwiftUI
 
 /// AI-generated post-trip briefing card, shown on the trip detail screen.
@@ -21,8 +22,6 @@ struct PostTripBriefingView: View {
     @Environment(AppServices.self) private var services
     @State private var isLoading = false
     @State private var errorMessage: String?
-
-    private let aiService = AiService()
 
     private var vehicleName: String {
         Ioniq5Constants.vehicleNameFor(services.preferences.currentPreferences.activeProfileId)
@@ -75,13 +74,19 @@ struct PostTripBriefingView: View {
                             .foregroundStyle(.secondary)
                     }
                 } else if let errorMessage {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("Could not generate briefing")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Color.appAmber)
                         Text(errorMessage)
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                        Button("Retry") {
+                            Task { await loadBriefing() }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(Color.appAccent)
                     }
                 } else {
                     // Generate button — matching Android: user decides when
@@ -114,7 +119,7 @@ struct PostTripBriefingView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let text = try await aiService.generatePostTripBriefing(
+            let text = try await services.aiService.generatePostTripBriefing(
                 trip: trip,
                 recentTrips: recentTrips,
                 telemetrySamples: samples,

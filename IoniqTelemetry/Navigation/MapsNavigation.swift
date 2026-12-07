@@ -42,8 +42,12 @@ enum MapsNavigation {
         request.naturalLanguageQuery = address
         let response = try? await MKLocalSearch(request: request).start()
         guard let item = response?.mapItems.first else {
-            let encoded = address.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            if let url = URL(string: "http://maps.apple.com/?q=\(encoded)") {
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "maps.apple.com"
+            components.path = "/"
+            components.queryItems = [URLQueryItem(name: "q", value: address)]
+            if let url = components.url {
                 UIApplication.shared.open(url, options: [:], completionHandler: nil)
             }
             return
@@ -88,7 +92,10 @@ enum MapsNavigation {
             return
         }
 
-        var components = URLComponents(string: "https://www.google.com/maps/dir/")!
+        guard var components = URLComponents(string: "https://www.google.com/maps/dir/") else {
+            navigate(to: plan.destination)
+            return
+        }
         components.queryItems = [
             .init(name: "api", value: "1"),
             .init(name: "origin", value: "\(plan.origin.lat),\(plan.origin.lon)"),

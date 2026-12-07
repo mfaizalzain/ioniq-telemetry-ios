@@ -72,7 +72,9 @@ public final class TripSolver: Sendable {
 
     private struct Node: Hashable, Sendable {
         let chargerIdx: Int   // -1 = origin
-        let socBucket: Int
+        /// Departure SoC keyed in tenths of a percent to prevent 5%-bucket collisions
+        /// between distinct candidate target levels (e.g. 80% vs 83%).
+        let socDeciPercent: Int
     }
 
     private struct Arrival: Sendable {
@@ -120,6 +122,10 @@ public final class TripSolver: Sendable {
         userWaypoints: [UserWaypoint] = [],
         elevation: RouteElevation? = nil
     ) -> TripPlan? {
+        guard params.usableKwh > 0, params.avgSpeedKph > 0, totalRouteKm >= 0 else {
+            return nil
+        }
+
         let netAscendM = elevation?.netM ?? 0
         // Climb per 100 km, so the grade term scales with the reference distance.
         let ascendPer100Km = totalRouteKm > 0
@@ -149,29 +155,32 @@ public final class TripSolver: Sendable {
         if directArrival >= params.arrivalReservePercent {
             return buildPlan(
                 origin: origin, destination: destination, totalRouteKm: totalRouteKm,
-                stops: [], arrivalSoc: directArrival, params: params,
+                stops: [], params: params,
                 socPerKmValue: socPerKm, userWaypoints: userWaypoints,
                 ascendPerKm: ascendPerKm, elevation: elevation
             )
         }
 
         let sorted = chargers
-            .filter { $0.charger.isOperational && $0.charger.maxPowerKw >= 50 }
+            .filter {
+                $0.charger.isOperational
+                    && $0.charger.maxPowerKw >= 50
+                    && $0.distanceAlongRouteKm > 0
+                    && $0.distanceAlongRouteKm < totalRouteKm
+            }
             .sorted { $0.distanceAlongRouteKm < $1.distanceAlongRouteKm }
         if sorted.isEmpty { return nil }
 
-        let bucketSize = SolverParams.socBucketPercent
         var best: [Node: Double] = [:]
         var arrivals: [Node: Arrival] = [:]
         var queue = PriorityQueue()
 
-        let start = Node(chargerIdx: -1, socBucket: Int(params.startSocPercent) / bucketSize)
+        let start = Node(chargerIdx: -1, socDeciPercent: Int((params.startSocPercent * 10).rounded()))
         best[start] = 0.0
         arrivals[start] = Arrival(stop: nil, prev: nil, arrivalSoc: params.startSocPercent)
         queue.push(start, 0.0)
 
         var goal: Node? = nil
-        var goalArrivalSoc: Float = 0
         // The true cost of finishing from a node is cost + the remaining drive time,
         // which differs per node — so "first node that can reach the destination" is
         // not the optimum. Track the best total found and only stop when every node
@@ -197,7 +206,6 @@ public final class TripSolver: Sendable {
                 if total < bestGoalTotal {
                     bestGoalTotal = total
                     goal = node
-                    goalArrivalSoc = destSoc
                 }
                 continue
             }
@@ -214,9 +222,18 @@ public final class TripSolver: Sendable {
                 let arrivalSoc = socHere - socUsed(legKm)
                 if arrivalSoc < params.reserveSocPercent { continue }   // unreachable
 
-                // Charge to a set of candidate departure levels; bucket the result.
-                let candidates: [Float] = [60, 80, params.chargeTargetMaxPercent]
-                    .filter { $0 > arrivalSoc + 5 }
+                // Charge to a deduplicated set of candidate departure levels,
+                // never exceeding chargeTargetMaxPercent.
+                let rawCandidates: [Float] = [60, 80, params.chargeTargetMaxPercent]
+                var candidates: [Float] = []
+                for target in rawCandidates {
+                    guard target <= params.chargeTargetMaxPercent,
+                          target > arrivalSoc + 5,
+                          !candidates.contains(where: { abs($0 - target) < 0.01 })
+                    else { continue }
+                    candidates.append(target)
+                }
+
                 for departSoc in candidates {
                     let curve = ChargeCurve(stationLimitKw: next.charger.maxPowerKw)
                     let chargeMin = curve.chargeMinutes(
@@ -235,7 +252,7 @@ public final class TripSolver: Sendable {
                         + Double(next.detourKm) * SolverParams.detourPenaltyPerKm
                         + Double(energy * price) * Double(params.priceWeight)
 
-                    let nextNode = Node(chargerIdx: i, socBucket: Int(departSoc) / bucketSize)
+                    let nextNode = Node(chargerIdx: i, socDeciPercent: Int((departSoc * 10).rounded()))
                     let newCost = cost + edgeCost
                     if newCost < (best[nextNode] ?? .greatestFiniteMagnitude) {
                         best[nextNode] = newCost
@@ -270,10 +287,17 @@ public final class TripSolver: Sendable {
         }
         stops.reverse()
 
+        let processedStops = postProcess(
+            stops: stops,
+            params: params,
+            totalRouteKm: totalRouteKm,
+            socUsed: socUsed
+        )
+
         return buildPlan(
             origin: origin, destination: destination, totalRouteKm: totalRouteKm,
-            stops: postProcess(stops: stops, params: params),
-            arrivalSoc: goalArrivalSoc, params: params,
+            stops: processedStops,
+            params: params,
             socPerKmValue: socPerKm, userWaypoints: userWaypoints,
             ascendPerKm: ascendPerKm, elevation: elevation
         )
@@ -281,38 +305,113 @@ public final class TripSolver: Sendable {
 
     // MARK: - Post-processing
 
-    /// Merge stops under 20 km apart; drop stops contributing under 5 minutes (spec §5.2).
-    private func postProcess(stops: [ChargeStop], params: SolverParams) -> [ChargeStop] {
-        var merged: [ChargeStop] = []
-        for stop in stops {
-            if let last = merged.last,
-               stop.distanceFromOriginKm - last.distanceFromOriginKm < 20 {
-                let curve = ChargeCurve(stationLimitKw: last.charger.maxPowerKw)
-                let combined = ChargeStop(
-                    charger: last.charger,
-                    arrivalSoc: last.arrivalSoc,
-                    departureSoc: stop.departureSoc,
+    /// Merge stops under 20 km apart when the combined departure stays within
+    /// `chargeTargetMaxPercent`, and drop sub-5-minute stops only when removing
+    /// them leaves all subsequent legs and the destination reachable.
+    private func postProcess(
+        stops: [ChargeStop],
+        params: SolverParams,
+        totalRouteKm: Float,
+        socUsed: (Float) -> Float
+    ) -> [ChargeStop] {
+        func recompute(_ raw: [ChargeStop]) -> [ChargeStop] {
+            var updated: [ChargeStop] = []
+            var fromKm: Float = 0
+            var fromSoc = params.startSocPercent
+            for stop in raw {
+                let legKm = (stop.distanceFromOriginKm - fromKm) + stop.detourKm * 2
+                let arrSoc = fromSoc - socUsed(legKm)
+                let departSoc = max(stop.departureSoc, arrSoc)
+                let curve = ChargeCurve(stationLimitKw: stop.charger.maxPowerKw)
+                updated.append(ChargeStop(
+                    charger: stop.charger,
+                    arrivalSoc: arrSoc,
+                    departureSoc: departSoc,
                     chargeMinutes: curve.chargeMinutes(
-                        fromSocPercent: last.arrivalSoc,
-                        toSocPercent: stop.departureSoc,
+                        fromSocPercent: arrSoc,
+                        toSocPercent: departSoc,
                         usableKwh: params.usableKwh,
                         packTempC: params.packTempC
                     ),
                     energyAddedKwh: curve.energyAddedKwh(
-                        fromSocPercent: last.arrivalSoc,
-                        toSocPercent: stop.departureSoc,
+                        fromSocPercent: arrSoc,
+                        toSocPercent: departSoc,
                         usableKwh: params.usableKwh
                     ),
-                    distanceFromOriginKm: last.distanceFromOriginKm,
-                    // The merged stop is at the earlier charger, so its detour stands.
-                    detourKm: last.detourKm
-                )
-                merged[merged.count - 1] = combined
+                    distanceFromOriginKm: stop.distanceFromOriginKm,
+                    detourKm: stop.detourKm
+                ))
+                fromKm = stop.distanceFromOriginKm
+                fromSoc = departSoc
+            }
+            return updated
+        }
+
+        func isFeasible(_ candidate: [ChargeStop]) -> Bool {
+            var fromKm: Float = 0
+            var fromSoc = params.startSocPercent
+            for stop in candidate {
+                let legKm = (stop.distanceFromOriginKm - fromKm) + stop.detourKm * 2
+                let arrSoc = fromSoc - socUsed(legKm)
+                if arrSoc < params.reserveSocPercent { return false }
+                if stop.departureSoc < arrSoc { return false }
+                fromKm = stop.distanceFromOriginKm
+                fromSoc = stop.departureSoc
+            }
+            let finalSoc = fromSoc - socUsed(totalRouteKm - fromKm)
+            return finalSoc >= params.arrivalReservePercent
+        }
+
+        var merged: [ChargeStop] = []
+        for stop in stops {
+            if let last = merged.last,
+               stop.distanceFromOriginKm - last.distanceFromOriginKm < 20 {
+                let extraSoc = socUsed(stop.distanceFromOriginKm - last.distanceFromOriginKm)
+                let mergedDepartureSoc = stop.departureSoc + extraSoc
+                if mergedDepartureSoc <= params.chargeTargetMaxPercent {
+                    let curve = ChargeCurve(stationLimitKw: last.charger.maxPowerKw)
+                    let combined = ChargeStop(
+                        charger: last.charger,
+                        arrivalSoc: last.arrivalSoc,
+                        departureSoc: mergedDepartureSoc,
+                        chargeMinutes: curve.chargeMinutes(
+                            fromSocPercent: last.arrivalSoc,
+                            toSocPercent: mergedDepartureSoc,
+                            usableKwh: params.usableKwh,
+                            packTempC: params.packTempC
+                        ),
+                        energyAddedKwh: curve.energyAddedKwh(
+                            fromSocPercent: last.arrivalSoc,
+                            toSocPercent: mergedDepartureSoc,
+                            usableKwh: params.usableKwh
+                        ),
+                        distanceFromOriginKm: last.distanceFromOriginKm,
+                        // The merged stop is at the earlier charger, so its detour stands.
+                        detourKm: last.detourKm
+                    )
+                    merged[merged.count - 1] = combined
+                } else {
+                    merged.append(stop)
+                }
             } else {
                 merged.append(stop)
             }
         }
-        return merged.filter { $0.chargeMinutes >= 5 }
+
+        var result = recompute(merged)
+        var idx = 0
+        while idx < result.count {
+            if result[idx].chargeMinutes < 5 {
+                var without = result
+                without.remove(at: idx)
+                if isFeasible(without) {
+                    result = recompute(without)
+                    continue
+                }
+            }
+            idx += 1
+        }
+        return result
     }
 
     // MARK: - Plan builder
@@ -322,7 +421,6 @@ public final class TripSolver: Sendable {
         destination: LatLon,
         totalRouteKm: Float,
         stops: [ChargeStop],
-        arrivalSoc: Float,
         params: SolverParams,
         socPerKmValue: Double,
         userWaypoints: [UserWaypoint],
@@ -338,12 +436,13 @@ public final class TripSolver: Sendable {
 
         for stop in stops {
             let legKm = stop.distanceFromOriginKm - fromKm
+            let endSoc = fromSoc - (legKm + stop.detourKm * 2) * socPerKm
             legs.append(TripLeg(
                 fromLat: prevLat, fromLon: prevLon,
                 toLat: stop.charger.lat, toLon: stop.charger.lon,
                 distanceKm: legKm,
                 driveMinutes: Int((Double(legKm) / params.avgSpeedKph * 60).rounded()),
-                startSoc: fromSoc, endSoc: stop.arrivalSoc,
+                startSoc: fromSoc, endSoc: endSoc,
                 elevationGainM: Float(Double(legKm) * ascendPerKm),
                 geometry: ""
             ))
@@ -354,12 +453,13 @@ public final class TripSolver: Sendable {
         }
 
         let lastKm = totalRouteKm - fromKm
+        let finalArrivalSoc = fromSoc - lastKm * socPerKm
         legs.append(TripLeg(
             fromLat: prevLat, fromLon: prevLon,
             toLat: destination.lat, toLon: destination.lon,
             distanceKm: lastKm,
             driveMinutes: Int((Double(lastKm) / params.avgSpeedKph * 60).rounded()),
-            startSoc: fromSoc, endSoc: fromSoc - lastKm * socPerKm,
+            startSoc: fromSoc, endSoc: finalArrivalSoc,
             elevationGainM: Float(Double(lastKm) * ascendPerKm),
             geometry: ""
         ))
@@ -371,6 +471,9 @@ public final class TripSolver: Sendable {
             ? nil
             : stops.reduce(0) { $0 + $1.energyAddedKwh * ($1.charger.pricePerKwh ?? 0) }
 
+        let totalDetourKm = 2 * stops.map(\.detourKm).reduce(0, +)
+        let detourDriveMinutes = Int((Double(totalDetourKm) / params.avgSpeedKph * 60).rounded())
+
         return TripPlan(
             origin: origin,
             destination: destination,
@@ -380,11 +483,11 @@ public final class TripSolver: Sendable {
             // The legs lie along the base route, but the driver actually covers each
             // stop's detour twice — out to the charger and back onto the route. The SOC
             // math already charges that round trip (see the 2× in the expansion), so the
-            // headline distance must agree with it.
-            totalDistanceKm: totalRouteKm + 2 * stops.map(\.detourKm).reduce(0, +),
-            totalDriveMinutes: legs.map(\.driveMinutes).reduce(0, +),
+            // headline distance and drive time must agree with it.
+            totalDistanceKm: totalRouteKm + totalDetourKm,
+            totalDriveMinutes: legs.map(\.driveMinutes).reduce(0, +) + detourDriveMinutes,
             totalChargeMinutes: stops.map(\.chargeMinutes).reduce(0, +),
-            arrivalSoc: arrivalSoc,
+            arrivalSoc: finalArrivalSoc,
             generatedAt: Date(),
             elevation: elevation,
             totalChargingCost: chargingCost

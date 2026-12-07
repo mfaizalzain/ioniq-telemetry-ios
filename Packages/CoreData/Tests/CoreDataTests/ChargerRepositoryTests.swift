@@ -3,7 +3,7 @@ import CoreDomain
 import Foundation
 import SwiftData
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 /// Covers the source-switch contract: switching providers must take effect
 /// immediately, without mixing rows from the previous provider.
@@ -12,6 +12,8 @@ struct ChargerRepositoryTests {
 
     final class StubProtocol: URLProtocol, @unchecked Sendable {
         nonisolated(unsafe) static var requestCount = 0
+        nonisolated(unsafe) static var statusCode = 200
+        nonisolated(unsafe) static var lastRequest: URLRequest?
         nonisolated(unsafe) static var responseBody = Data("[]".utf8)
 
         override class func canInit(with request: URLRequest) -> Bool { true }
@@ -20,9 +22,10 @@ struct ChargerRepositoryTests {
 
         override func startLoading() {
             Self.requestCount += 1
+            Self.lastRequest = request
             let response = HTTPURLResponse(
                 url: request.url!,
-                statusCode: 200,
+                statusCode: Self.statusCode,
                 httpVersion: "HTTP/1.1",
                 headerFields: nil
             )!
@@ -274,5 +277,65 @@ struct ChargerRepositoryTests {
 
         #expect(StubProtocol.requestCount == 1, "a source switch must re-fetch from the new provider")
         #expect(chargers.map(\.id).contains("ocm-2"))
+    }
+
+    @Test("OCM sends API key in X-API-Key header rather than query string")
+    func ocmSendsApiKeyInHeader() async throws {
+        StubProtocol.requestCount = 0
+        StubProtocol.statusCode = 200
+        StubProtocol.lastRequest = nil
+        StubProtocol.responseBody = ocmResponse(id: 9, title: "Header Test")
+        let context = ModelContext(makeContainer())
+        let repo = ChargerRepository(
+            modelContext: context,
+            apiKey: { "  secret-ocm-key\n" },
+            source: { .openChargeMap },
+            session: makeSession()
+        )
+
+        _ = try await repo.chargersNear(center: center)
+
+        let req = try #require(StubProtocol.lastRequest)
+        #expect(req.value(forHTTPHeaderField: "X-API-Key") == "secret-ocm-key")
+        #expect(!(req.url?.absoluteString.contains("secret-ocm-key") ?? false))
+    }
+
+    @Test("Google Places stops tiling immediately on 403/429")
+    func googlePlacesStopsOnQuotaOrAuthError() async throws {
+        StubProtocol.requestCount = 0
+        StubProtocol.statusCode = 429
+        StubProtocol.responseBody = Data("{}".utf8)
+        defer { StubProtocol.statusCode = 200 }
+
+        let context = ModelContext(makeContainer())
+        let repo = ChargerRepository(
+            modelContext: context,
+            apiKey: { "ocm-key" },
+            source: { .googlePlaces },
+            googleApiKey: { "google-key" },
+            session: makeSession()
+        )
+
+        var didThrow = false
+        do {
+            _ = try await repo.chargersNearby(center: center)
+        } catch {
+            didThrow = true
+        }
+        #expect(didThrow)
+        #expect(StubProtocol.requestCount == 1)
+    }
+
+    @Test("parsePricePerKwh handles commas, mixed free parking text, and parking+charging rates")
+    func parsePricePerKwhEdgeCases() {
+        let context = ModelContext(makeContainer())
+        let repo = ChargerRepository(modelContext: context, apiKey: { "" })
+
+        #expect(repo.parsePricePerKwh("€0,45/kWh") == 0.45)
+        #expect(repo.parsePricePerKwh("Free parking, £0.50/kWh") == 0.50)
+        #expect(repo.parsePricePerKwh("Parking $2.00/hr, Charging $0.35/kWh") == 0.35)
+        #expect(repo.parsePricePerKwh("£1.00 connection fee + £0.45/kWh") == 0.45)
+        #expect(repo.parsePricePerKwh("Free") == 0)
+        #expect(repo.parsePricePerKwh(nil) == nil)
     }
 }

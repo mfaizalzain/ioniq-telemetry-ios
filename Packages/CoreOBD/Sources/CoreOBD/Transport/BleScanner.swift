@@ -58,19 +58,27 @@ public final class BleScanner: NSObject, @unchecked Sendable {
     /// Begins scanning. Safe to call before Bluetooth finishes powering on — the
     /// scan starts as soon as the radio is ready.
     public func start() {
-        lock.withLock {
-            wantsScan = true
-            discovered.removeAll()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                self.wantsScan = true
+                self.discovered.removeAll()
+            }
+            self._devices.send([])
+            guard self.centralManager.state == .poweredOn else { return }
+            self.beginScan()
         }
-        _devices.send([])
-        guard centralManager.state == .poweredOn else { return }
-        beginScan()
     }
 
     public func stop() {
-        lock.withLock { wantsScan = false }
-        centralManager.stopScan()
-        _isScanning.send(false)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.wantsScan = false }
+            if self.centralManager.state == .poweredOn {
+                self.centralManager.stopScan()
+            }
+            self._isScanning.send(false)
+        }
     }
 
     private func beginScan() {

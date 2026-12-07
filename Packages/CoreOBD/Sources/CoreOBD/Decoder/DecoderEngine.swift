@@ -2,13 +2,10 @@ import Foundation
 
 /// Evaluates declarative signal formulas against reassembled UDS payloads.
 /// In a formula, A is the byte at startByte, B at startByte+1, then C, D.
-/// Sendable by way of the lock guarding the only mutable state (the formula
-/// cache); the polling scheduler decodes off the main actor.
-public final class DecoderEngine: @unchecked Sendable {
+/// Stateless and Sendable; the polling scheduler decodes off the main actor.
+public final class DecoderEngine: Sendable {
 
     private let varNames = ["A", "B", "C", "D"]
-    private let formulaCache = NSLock()
-    private var cachedFormulas: [String: String] = [:]
 
     /// Returns decoded values keyed by signal id. Out-of-range values are discarded.
     public func decode(payload: Data, signals: [SignalDef]) -> [String: Double] {
@@ -34,7 +31,7 @@ public final class DecoderEngine: @unchecked Sendable {
         // Substitute A, B, C, D with actual byte values
         var exprStr = signal.formula
         for i in 0..<min(vars, varNames.count) {
-            let raw = Int(payload[signal.startByte + i])
+            let raw = Int(payload[payload.startIndex + signal.startByte + i])
             let value: Int
             if signal.signed && i == 0 && raw >= 128 {
                 value = raw - 256
@@ -117,8 +114,14 @@ private enum FormulaTokenizer {
         var tokens: [FormulaToken] = []
         var number = ""
         func flushNumber() {
-            if let value = Double(number), !number.isEmpty {
+            guard !number.isEmpty else { return }
+            if let value = Double(number) {
                 tokens.append(.number(value))
+            } else {
+                // Malformed numeric literal (e.g. "1.2.3" or ".") — poison the
+                // token stream so parsing fails instead of silently dropping it.
+                tokens.append(.rightParen)
+                tokens.append(.rightParen)
             }
             number = ""
         }

@@ -1,9 +1,11 @@
 import Combine
 import CoreDomain
+import Foundation
 
 /// App-wide telemetry holder. ConnectedCarService pushes OBD output here;
 /// everything else (phone UI, CarPlay) reads this single publisher.
 public final class TelemetryRepositoryImpl: TelemetryRepository, @unchecked Sendable {
+    private let lock = NSLock()
     private let _state = CurrentValueSubject<VehicleTelemetry, Never>(VehicleTelemetry())
     private let _connectionState = CurrentValueSubject<ObdConnectionState, Never>(.disconnected)
 
@@ -17,25 +19,35 @@ public final class TelemetryRepositoryImpl: TelemetryRepository, @unchecked Send
     }
 
     public func setConnectionState(_ state: ObdConnectionState) {
-        _connectionState.value = state
+        lock.withLock {
+            _connectionState.value = state
+        }
     }
 
     public func startScanning() {
-        _connectionState.value = .scanning
+        lock.withLock {
+            _connectionState.value = .scanning
+        }
     }
 
     public func stopScanning() {
-        if _connectionState.value == .scanning {
-            _connectionState.value = .disconnected
+        lock.withLock {
+            if _connectionState.value == .scanning {
+                _connectionState.value = .disconnected
+            }
         }
     }
 
     public func connect(to device: ObdDevice) {
-        _connectionState.value = .connecting
+        lock.withLock {
+            _connectionState.value = .connecting
+        }
     }
 
     public func disconnect() {
-        _connectionState.value = .disconnected
-        _state.value = VehicleTelemetry()
+        lock.withLock {
+            _connectionState.value = .disconnected
+            _state.value = VehicleTelemetry()
+        }
     }
 }

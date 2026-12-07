@@ -1,7 +1,7 @@
 import Combine
 import CoreDomain
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 struct ActivePlanHolderTests {
 
@@ -47,5 +47,40 @@ struct ActivePlanHolderTests {
 
         #expect(values == [false, true, false, true])
         _ = cancellable
+    }
+
+    @Test("setPlan clears pending reroute and commitPendingReroute is atomic")
+    func pendingRerouteLifecycle() {
+        let holder = ActivePlanHolderImpl()
+        let origin = LatLon(lat: 3.0, lon: 101.0)
+        let destination = LatLon(lat: 4.0, lon: 101.5)
+        let planA = TripPlan(
+            origin: origin,
+            destination: destination,
+            totalDistanceKm: 100,
+            totalDriveMinutes: 60,
+            arrivalSoc: 50
+        )
+        let planB = TripPlan(
+            origin: origin,
+            destination: destination,
+            totalDistanceKm: 120,
+            totalDriveMinutes: 75,
+            totalChargeMinutes: 10,
+            arrivalSoc: 40
+        )
+        let pts = [origin, destination]
+
+        holder.setPendingReroute(planB, points: pts)
+        holder.setPlan(planA)
+        #expect(holder.commitPendingReroute() == nil)
+        #expect(holder.currentRoutePoints.isEmpty)
+
+        holder.setPendingReroute(planB, points: pts)
+        let committed = holder.commitPendingReroute()
+        #expect(committed == planB)
+        #expect(holder.currentPlan == planB)
+        #expect(holder.currentRoutePoints == pts)
+        #expect(holder.commitPendingReroute() == nil)
     }
 }

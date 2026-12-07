@@ -233,6 +233,7 @@ private struct AdapterSection: View {
 // MARK: - AI
 
 private struct AiSection: View {
+    @Environment(AppServices.self) private var services
     let viewModel: SettingsViewModel
     @Binding var showPaywall: Bool
 
@@ -245,7 +246,11 @@ private struct AiSection: View {
             if viewModel.isPro {
                 Picker("AI Provider", selection: Binding(
                     get: { viewModel.preferences.aiProvider },
-                    set: { viewModel.setAiProvider($0) }
+                    set: {
+                        keyTestResult = nil
+                        keyTestSuccess = false
+                        viewModel.setAiProvider($0)
+                    }
                 )) {
                     ForEach(AiProvider.allCases, id: \.self) { provider in
                         Text(provider.label).tag(provider)
@@ -360,8 +365,7 @@ private struct AiSection: View {
         keyTestResult = nil
         
         do {
-            let aiService = AiService()
-            let isOk = try await aiService.validateApiKey(key, provider: viewModel.preferences.aiProvider)
+            let isOk = try await services.aiService.validateApiKey(key, provider: viewModel.preferences.aiProvider)
             keyTestSuccess = isOk
             keyTestResult = isOk ? "API key validated successfully!" : "Invalid API key provided."
         } catch {

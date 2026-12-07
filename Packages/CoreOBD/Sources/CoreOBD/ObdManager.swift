@@ -109,8 +109,7 @@ public final class ObdManager {
         do {
             try await t.connect(device: device)
         } catch {
-            updateConnectionState(.error)
-            await disconnect()
+            await teardown(finalState: .error)
             return .failure(error)
         }
 
@@ -119,8 +118,7 @@ public final class ObdManager {
         do {
             _ = try await Elm327Initializer(transport: t).initialize()
         } catch {
-            updateConnectionState(.error)
-            await disconnect()
+            await teardown(finalState: .error)
             return .failure(error)
         }
 
@@ -189,13 +187,13 @@ public final class ObdManager {
             case .connected:
                 return .success(())
             case .error:
-                await disconnect()
+                await teardown(finalState: .error)
                 return .failure(BleTransport.BleError.connectFailed("The restored link did not answer."))
             default:
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
-        await disconnect()
+        await teardown(finalState: .error)
         return .failure(BleTransport.BleError.connectFailed("Timed out rebuilding the restored session."))
     }
 
@@ -252,7 +250,7 @@ public final class ObdManager {
     ///   manager should stay subscribed and rebuild the session if the link
     ///   returns. False means the session is finished and the caller reconnects.
     private func handleTransportDrop(isError: Bool) async -> Bool {
-        scheduler?.stop()
+        await scheduler?.stopAndWait()
         scheduler = nil
         // Reported either way: a dropped link is a dropped session until the
         // ELM327 handshake has been redone, and the trip log depends on seeing it.
@@ -276,8 +274,7 @@ public final class ObdManager {
         do {
             _ = try await Elm327Initializer(transport: t).initialize()
         } catch {
-            updateConnectionState(.error)
-            await disconnect()
+            await teardown(finalState: .error)
             return
         }
         updateConnectionState(.connected)
@@ -293,10 +290,10 @@ public final class ObdManager {
     public func withPollingPaused<T: Sendable>(_ block: @Sendable () async throws -> T) async rethrows -> T {
         let t = transport
         let wasRunning = scheduler != nil
-        scheduler?.stop()
+        await scheduler?.stopAndWait()
         scheduler = nil
         defer {
-            if wasRunning, let t {
+            if wasRunning, let t, self.transport === t, self.connectionState == .connected {
                 let s = newScheduler(transport: t, profile: activeProfile)
                 scheduler = s
                 s.start(requests: activeProfile.requests)
@@ -324,22 +321,28 @@ public final class ObdManager {
 
     public func sendRaw(command: String) async -> String {
         guard let t = transport else { return "Not connected" }
-        do {
-            return try await t.send(command: command, timeoutMs: 3000)
-        } catch {
-            return "ERROR: \(error.localizedDescription)"
+        return await withPollingPaused {
+            do {
+                return try await t.send(command: command, timeoutMs: 3000)
+            } catch {
+                return "ERROR: \(error.localizedDescription)"
+            }
         }
     }
 
     public func disconnect() async {
+        await teardown(finalState: .disconnected)
+    }
+
+    internal func teardown(finalState: ObdConnectionState = .disconnected) async {
         awaitingStandingReconnect = false
         stateWatchTask?.cancel()
         stateWatchTask = nil
-        scheduler?.stop()
+        await scheduler?.stopAndWait()
         scheduler = nil
         await transport?.disconnect()
         transport = nil
-        updateConnectionState(.disconnected)
+        updateConnectionState(finalState)
     }
 
     private func updateConnectionState(_ state: ObdConnectionState) {

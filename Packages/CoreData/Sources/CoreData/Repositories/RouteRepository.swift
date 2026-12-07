@@ -82,8 +82,9 @@ public final class RouteRepository: Sendable {
             return try await appleMapsRoute(points: points)
         }
 
-        let key: String? = provider == .openRouteService ? prefs.orsApiKey : prefs.googleMapsApiKey
-        guard let key, !key.trimmingCharacters(in: .whitespaces).isEmpty else {
+        let rawKey: String? = provider == .openRouteService ? prefs.orsApiKey : prefs.googleMapsApiKey
+        let key = rawKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty else {
             throw RoutingError.missingKey(provider)
         }
 
@@ -97,9 +98,10 @@ public final class RouteRepository: Sendable {
     // MARK: - OpenRouteService
 
     private func orsRoute(points: [LatLon], key: String) async throws -> BaseRoute {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = URLRequest(url: URL(string: "https://api.openrouteservice.org/v2/directions/driving-car")!)
         request.httpMethod = "POST"
-        request.setValue(key, forHTTPHeaderField: "Authorization")
+        request.setValue(trimmedKey, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // ORS takes lon,lat — the reverse of every other engine here.
         request.httpBody = try JSONSerialization.data(withJSONObject: [
@@ -108,13 +110,18 @@ public final class RouteRepository: Sendable {
             "instructions": false
         ])
 
-        let (data, _) = try await session.dataWithRetry(for: request)
-        let response = try JSONDecoder().decode(OrsDirectionsResponse.self, from: data)
+        let (data, response) = try await session.dataWithRetry(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw RoutingError.provider(
+                HTTPStatusMessage.describe(subject: "Routing", status: http.statusCode)
+            )
+        }
+        let decoded = try JSONDecoder().decode(OrsDirectionsResponse.self, from: data)
 
-        if let error = response.error {
+        if let error = decoded.error {
             throw RoutingError.provider("OpenRouteService: \(error.message ?? "error \(error.code ?? -1)")")
         }
-        guard let route = response.routes?.first else { throw RoutingError.noRoute }
+        guard let route = decoded.routes?.first else { throw RoutingError.noRoute }
 
         let encoded = route.geometry ?? ""
         return BaseRoute(
@@ -132,25 +139,37 @@ public final class RouteRepository: Sendable {
     // MARK: - Google Maps
 
     private func googleRoute(points: [LatLon], key: String) async throws -> BaseRoute {
+        guard let first = points.first, let last = points.last else {
+            throw RoutingError.noRoute
+        }
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         var components = URLComponents(string: "https://maps.googleapis.com/maps/api/directions/json")!
         var items: [URLQueryItem] = [
-            .init(name: "origin", value: "\(points.first!.lat),\(points.first!.lon)"),
-            .init(name: "destination", value: "\(points.last!.lat),\(points.last!.lon)"),
-            .init(name: "key", value: key)
+            .init(name: "origin", value: "\(first.lat),\(first.lon)"),
+            .init(name: "destination", value: "\(last.lat),\(last.lon)"),
+            .init(name: "key", value: trimmedKey)
         ]
         let intermediate = points.dropFirst().dropLast()
         if !intermediate.isEmpty {
             items.append(.init(name: "waypoints", value: intermediate.map { "\($0.lat),\($0.lon)" }.joined(separator: "|")))
         }
         components.queryItems = items
-
-        let (data, _) = try await session.dataWithRetry(from: components.url!)
-        let response = try JSONDecoder().decode(GoogleDirectionsResponse.self, from: data)
-
-        guard response.status == "OK" else {
-            throw RoutingError.provider(Self.googleMessage(response.status, response.error_message))
+        guard let url = components.url else {
+            throw RoutingError.provider("Could not build Google Maps directions request.")
         }
-        guard let route = response.routes?.first else { throw RoutingError.noRoute }
+
+        let (data, response) = try await session.dataWithRetry(from: url)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw RoutingError.provider(
+                HTTPStatusMessage.describe(subject: "Routing", status: http.statusCode)
+            )
+        }
+        let decoded = try JSONDecoder().decode(GoogleDirectionsResponse.self, from: data)
+
+        guard decoded.status == "OK" else {
+            throw RoutingError.provider(Self.googleMessage(decoded.status, decoded.error_message))
+        }
+        guard let route = decoded.routes?.first else { throw RoutingError.noRoute }
 
         let legs = route.legs ?? []
         let encoded = route.overview_polyline?.points ?? ""

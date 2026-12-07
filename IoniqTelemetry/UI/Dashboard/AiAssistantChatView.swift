@@ -1,7 +1,7 @@
 import CoreDomain
 import SwiftUI
 
-/// AI AiAssistant chat view that prepends current vehicle telemetry context to
+/// AI Assistant chat view that prepends current vehicle telemetry context to
 /// every user query, providing informed responses about battery, driving
 /// efficiency, charging and vehicle health.
 struct AiAssistantChatView: View {
@@ -13,8 +13,6 @@ struct AiAssistantChatView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showPaywall = false
-
-    private let aiService = AiService()
 
     private var canUseAi: Bool {
         services.isPro && services.userPreferences.aiFeaturesEnabled && !(services.userPreferences.aiKey ?? "").isEmpty
@@ -50,19 +48,38 @@ struct AiAssistantChatView: View {
 
                 if !canUseAi {
                     // Pro + Key required state
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         Image(systemName: "sparkles")
                             .font(.title2)
                             .foregroundStyle(Color.appAccent)
-                        Text("AI AiAssistant with Vehicle Context")
+                        Text("AI Assistant with Vehicle Context")
                             .font(.subheadline.weight(.medium))
-                        Text("Ask questions about your battery, efficiency, and driving patterns. Available with Pro and an API key.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                        if !services.isPro {
+                            Text("Ask questions about your battery, efficiency, and driving patterns. Available with Pro and an API key.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("Unlock Pro") {
+                                showPaywall = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color.appAccent)
+                            .foregroundStyle(Color.appOnAccent)
+                            .padding(.top, 2)
+                        } else if !services.userPreferences.aiFeaturesEnabled {
+                            Text("AI Features are turned off. Enable them in Settings to use the AI Assistant.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        } else {
+                            Text("Add an AI API key in Settings to start chatting with your vehicle context.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
                     }
                     .padding(14)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if messages.isEmpty {
                     // Empty state with suggestions
                     VStack(spacing: 8) {
@@ -79,7 +96,7 @@ struct AiAssistantChatView: View {
                         }
                     }
                     .padding(14)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     // Messages
                     ScrollViewReader { proxy in
@@ -108,7 +125,7 @@ struct AiAssistantChatView: View {
                             }
                             .padding(.vertical, 8)
                         }
-                        .frame(maxHeight: 250)
+                        .frame(maxHeight: .infinity)
                         .onChange(of: messages.count) { _, _ in
                             if let last = messages.last {
                                 withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
@@ -219,7 +236,7 @@ struct AiAssistantChatView: View {
             """
 
         do {
-            let response = try await aiService.askCopilotWithContext(
+            let response = try await services.aiService.askCopilotWithContext(
                 query: text,
                 telemetryContext: context,
                 apiKey: apiKey,

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 /// Mirrors Android `RetryInterceptorTest.kt` — the retry policy is the thing that
 /// decides whether a driver's own API key gets charged twice, so both builds are
@@ -20,7 +20,7 @@ struct NetworkRetryTests {
             case failure(URLError.Code)
         }
 
-        nonisolated(unsafe) static let lock = NSLock()
+        static let lock = NSLock()
         nonisolated(unsafe) static var script: [Outcome] = []
         nonisolated(unsafe) static var attempts = 0
 
@@ -149,5 +149,22 @@ struct NetworkRetryTests {
 
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         #expect(StubProtocol.attemptCount == 1)
+    }
+
+    @Test("transient transport errors are not retried on POST")
+    func transientErrorsNotRetriedOnPost() async throws {
+        StubProtocol.reset([.failure(.timedOut), .status(200)])
+
+        await #expect(throws: URLError.self) {
+            try await makeSession().dataWithRetry(for: request("POST"))
+        }
+        #expect(StubProtocol.attemptCount == 1)
+    }
+
+    @Test("cancelled URLError produces clean cancellation message")
+    func cancelledErrorMessage() {
+        let message = URLError(.cancelled).userMessage(subject: "Routing")
+        #expect(message == "Routing was cancelled.")
+        #expect(!URLError(.cancelled).isOfflineFailure)
     }
 }

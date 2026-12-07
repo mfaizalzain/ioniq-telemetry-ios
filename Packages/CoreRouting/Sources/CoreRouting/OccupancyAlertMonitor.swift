@@ -50,6 +50,7 @@ public final class OccupancyAlertMonitor {
 
     private var alertedStopKey: String?
     private var lastCheck: Date?
+    private var generation: UInt64 = 0
 
     /// - Parameter recheckInterval: the main cost lever. Within the approach window
     ///   a still-available stop is re-polled at this cadence until it either fills
@@ -101,8 +102,11 @@ public final class OccupancyAlertMonitor {
 
         if let lastCheck, now.timeIntervalSince(lastCheck) < recheckInterval { return nil }
         lastCheck = now
+        let checkGeneration = generation
 
         guard let report = await availabilityNear(nextStop.charger, searchRadiusM, apiKey) else { return nil }
+        // If reset() fired while the lookup was in flight, discard the stale result.
+        guard generation == checkGeneration else { return nil }
         // Only a confirmed "occupied" for the stop's own charger alerts — a nil
         // status or a free connector never does.
         guard report.stopChargerOccupied == true else { return nil }
@@ -116,6 +120,7 @@ public final class OccupancyAlertMonitor {
     }
 
     public func reset() {
+        generation &+= 1
         alertedStopKey = nil
         lastCheck = nil
     }

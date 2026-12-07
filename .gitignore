@@ -19,8 +19,8 @@ DerivedData/
 xcuserdata/
 *.xccheckout
 
-# Git
-.gitignore
+# Git / Wrangler
+.wrangler/
 
 # SwiftPM build artifacts
 Packages/*/.build/

@@ -1,7 +1,7 @@
 import CoreDomain
 import Foundation
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 /// Exercises the real request → decode path of `OccupancyRepository` against a
 /// stubbed URLProtocol: if this passes, the Places call is well-formed and the
@@ -12,6 +12,7 @@ struct OccupancyRepositoryTests {
 
     final class StubProtocol: URLProtocol, @unchecked Sendable {
         nonisolated(unsafe) static var capturedRequest: URLRequest?
+        nonisolated(unsafe) static var capturedBody: Data?
         nonisolated(unsafe) static var responseBody = Data("{}".utf8)
 
         override class func canInit(with request: URLRequest) -> Bool { true }
@@ -20,6 +21,22 @@ struct OccupancyRepositoryTests {
 
         override func startLoading() {
             Self.capturedRequest = request
+            if let body = request.httpBody {
+                Self.capturedBody = body
+            } else if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var data = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    data.append(buffer, count: count)
+                }
+                Self.capturedBody = data
+            } else {
+                Self.capturedBody = nil
+            }
             let response = HTTPURLResponse(
                 url: request.url!,
                 statusCode: 200,
@@ -143,5 +160,22 @@ struct OccupancyRepositoryTests {
         #expect(mask.contains("places.id"))
         #expect(mask.contains("places.location"))
         #expect(mask.contains("places.evChargeOptions"))
+    }
+
+    @Test("occupancyNear clamps radiusM to 1...50_000 and trims API key")
+    func clampsRadiusAndTrimsKey() async throws {
+        StubProtocol.responseBody = Data("{}".utf8)
+        StubProtocol.capturedRequest = nil
+        _ = try await OccupancyRepository(session: makeSession()).occupancyNear(
+            LatLon(lat: 4.2, lon: 101.1), radiusM: 120_000, apiKey: "  trimmed-key\n"
+        )
+
+        let request = try #require(StubProtocol.capturedRequest)
+        #expect(request.value(forHTTPHeaderField: "X-Goog-Api-Key") == "trimmed-key")
+        let bodyData = try #require(StubProtocol.capturedBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        let restriction = try #require(json["locationRestriction"] as? [String: Any])
+        let circle = try #require(restriction["circle"] as? [String: Any])
+        #expect(circle["radius"] as? Double == 50_000)
     }
 }

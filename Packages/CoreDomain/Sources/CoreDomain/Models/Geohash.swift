@@ -38,17 +38,34 @@ public enum Geohash {
     public static func coveringPrefixes(
         minLat: Double, minLon: Double, maxLat: Double, maxLon: Double, precision: Int = 4
     ) -> Set<String> {
-        var out = Set<String>()
-        let latStep = max(maxLat - minLat, 0.01) / 8
-        let lonStep = max(maxLon - minLon, 0.01) / 8
-        var lat = minLat
-        while lat <= maxLat {
-            var lon = minLon
-            while lon <= maxLon {
-                out.insert(encode(lat: lat, lon: lon, precision: precision))
-                lon += lonStep
+        guard precision > 0, minLat <= maxLat, minLon <= maxLon else { return [] }
+        let latBits = (5 * precision) / 2
+        let lonBits = (5 * precision + 1) / 2
+        let halfLatCell = (180.0 / pow(2.0, Double(latBits))) / 2.0
+        let halfLonCell = (360.0 / pow(2.0, Double(lonBits))) / 2.0
+        let latStep = min(max(maxLat - minLat, 0.01) / 8.0, halfLatCell)
+        let lonStep = min(max(maxLon - minLon, 0.01) / 8.0, halfLonCell)
+
+        func samples(from lo: Double, to hi: Double, step: Double) -> [Double] {
+            guard hi > lo else { return [lo] }
+            var values: [Double] = []
+            var v = lo
+            while v < hi {
+                values.append(v)
+                v += step
             }
-            lat += latStep
+            values.append(hi)
+            return values
+        }
+
+        let lats = samples(from: minLat, to: maxLat, step: latStep)
+        let lons = samples(from: minLon, to: maxLon, step: lonStep)
+
+        var out = Set<String>()
+        for lat in lats {
+            for lon in lons {
+                out.insert(encode(lat: lat, lon: lon, precision: precision))
+            }
         }
         return out
     }

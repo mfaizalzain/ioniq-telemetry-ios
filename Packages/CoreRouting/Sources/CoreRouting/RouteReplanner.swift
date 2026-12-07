@@ -12,9 +12,12 @@ public enum RouteGeo {
         let r = 6371.0
         let dLat = (lat2 - lat1) * .pi / 180.0
         let dLon = (lon2 - lon1) * .pi / 180.0
-        let a = sin(dLat / 2) * sin(dLat / 2)
-            + cos(lat1 * .pi / 180.0) * cos(lat2 * .pi / 180.0)
-            * sin(dLon / 2) * sin(dLon / 2)
+        let a = min(
+            sin(dLat / 2) * sin(dLat / 2)
+                + cos(lat1 * .pi / 180.0) * cos(lat2 * .pi / 180.0)
+                * sin(dLon / 2) * sin(dLon / 2),
+            1.0
+        )
         return r * 2 * atan2(sqrt(a), sqrt(1 - a))
     }
 
@@ -49,23 +52,53 @@ public enum RouteGeo {
     }
 
     /// Projects a point onto `points`, returning (distance-along-km, off-route-detour-km).
+    ///
+    /// Uses cumulative haversine arc length and point-to-segment projection so unevenly
+    /// spaced or simplified polylines still yield accurate along-route progress and
+    /// off-route distance.
     public static func projectOntoRoute(
         points: [LatLon], lat: Double, lon: Double, totalKm: Float
     ) -> (Float, Float) {
-        if points.isEmpty { return (0, 0) }
-        var bestIdx = 0
-        var bestDist = Double.greatestFiniteMagnitude
-        for (i, p) in points.enumerated() {
-            let d = haversineKm(lat1: p.lat, lon1: p.lon, lat2: lat, lon2: lon)
-            if d < bestDist { bestDist = d; bestIdx = i }
+        guard !points.isEmpty else { return (0, 0) }
+        if points.count == 1 {
+            let d = haversineKm(lat1: points[0].lat, lon1: points[0].lon, lat2: lat, lon2: lon)
+            return (0, Float(d))
         }
-        // Over segments, not points: with n points there are n-1 segments, so the
-        // last point is the whole route. Dividing by `count` under-reported progress
-        // by a factor of (n-1)/n — 91 km of a 100 km route at the destination on an
-        // 11-point polyline, and half the route on a two-point one. Every ETA and
-        // off-route figure downstream inherited that. Matches Android's
-        // `projectAlongKm`, which divides by `points.size - 1`.
-        let alongKm = totalKm * Float(bestIdx) / Float(max(points.count - 1, 1))
+
+        var cumKm = 0.0
+        var bestDist = Double.greatestFiniteMagnitude
+        var bestAlongArc = 0.0
+
+        for i in 0..<(points.count - 1) {
+            let a = points[i]
+            let b = points[i + 1]
+            let segLen = haversineKm(lat1: a.lat, lon1: a.lon, lat2: b.lat, lon2: b.lon)
+
+            let t: Double
+            if segLen > 0 {
+                let midLatRad = ((a.lat + b.lat) * 0.5) * .pi / 180.0
+                let cosLat = cos(midLatRad)
+                let dx = (b.lon - a.lon) * cosLat
+                let dy = b.lat - a.lat
+                let px = (lon - a.lon) * cosLat
+                let py = lat - a.lat
+                let lenSq = dx * dx + dy * dy
+                t = lenSq > 0 ? min(max((px * dx + py * dy) / lenSq, 0.0), 1.0) : 0.0
+            } else {
+                t = 0.0
+            }
+
+            let projLat = a.lat + t * (b.lat - a.lat)
+            let projLon = a.lon + t * (b.lon - a.lon)
+            let dist = haversineKm(lat1: projLat, lon1: projLon, lat2: lat, lon2: lon)
+            if dist < bestDist {
+                bestDist = dist
+                bestAlongArc = cumKm + t * segLen
+            }
+            cumKm += segLen
+        }
+
+        let alongKm: Float = cumKm > 0 ? Float(bestAlongArc / cumKm) * totalKm : 0
         return (alongKm, Float(bestDist))
     }
 }

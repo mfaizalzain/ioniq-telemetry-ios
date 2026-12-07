@@ -3,7 +3,7 @@ import CoreDomain
 import Foundation
 import SwiftData
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 /// Format 2 is shared with the Android build. `backup-v2-golden.json` is
 /// byte-identical to `core-data/src/test/resources/backup-v2-golden.json` in the

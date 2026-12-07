@@ -273,6 +273,27 @@ struct OccupancyAlertMonitorTests {
         )
         #expect(afterReset != nil)
     }
+
+    @Test("reset while lookup is in flight discards the stale alert")
+    func resetDiscardsInFlightLookup() async {
+        let m = OccupancyAlertMonitor(availabilityNear: { _, _, _ in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            return OccupancyAlertMonitor.OccupancyReport(stopChargerOccupied: true)
+        })
+        let plan = planWithStop(atKm: 25)
+        let points = routePoints
+        let pos = positionAt20km
+
+        async let pending = m.check(
+            plan: plan, routePoints: points, position: pos,
+            speedKph: 60, apiKey: "k", now: Date(timeIntervalSince1970: 0)
+        )
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        m.reset()
+
+        let result = await pending
+        #expect(result == nil)
+    }
 }
 
 /// `projectOntoRoute` decides how far along the route the driver is, which sets the
@@ -310,5 +331,44 @@ struct RouteProjectionTests {
         let (along, distance) = RouteGeo.projectOntoRoute(points: [], lat: 1, lon: 1, totalKm: 100)
         #expect(along == 0)
         #expect(distance == 0)
+    }
+
+    @Test("projects onto interior of a long segment using cumulative haversine arc length")
+    func projectsOntoSegmentInterior() {
+        // Unevenly spaced route: short first segment (0.0 -> 0.1), long second segment (0.1 -> 1.0).
+        let points = [LatLon(lat: 0, lon: 0), LatLon(lat: 0.1, lon: 0), LatLon(lat: 1.0, lon: 0)]
+        let (along, offRoute) = RouteGeo.projectOntoRoute(points: points, lat: 0.55, lon: 0, totalKm: 100)
+        #expect(abs(along - 55) < 0.5, "expected ~55 km along route, got \(along)")
+        #expect(offRoute < 0.1, "point is on the segment, expected ~0 km off-route, got \(offRoute)")
+    }
+
+    @Test("LiveReplanMonitor detects off-route even before minDistanceKm is reached")
+    func liveReplanDetectsEarlyOffRoute() {
+        let monitor = LiveReplanMonitor(minDistanceKm: 10)
+        let points = [LatLon(lat: 0, lon: 0), LatLon(lat: 1.0, lon: 0)]
+        let plan = TripPlan(
+            origin: points[0],
+            destination: points[1],
+            legs: [TripLeg(
+                fromLat: 0, fromLon: 0, toLat: 1, toLon: 0,
+                distanceKm: 111, driveMinutes: 70, startSoc: 80, endSoc: 50
+            )],
+            stops: [],
+            totalDistanceKm: 111,
+            totalDriveMinutes: 70,
+            totalChargeMinutes: 0,
+            arrivalSoc: 50,
+            generatedAt: Date(timeIntervalSince1970: 1)
+        )
+        let t0 = VehicleTelemetry(timestamp: Date(timeIntervalSince1970: 10), socDisplay: 80)
+        _ = monitor.onTelemetry(telemetry: t0, plan: plan, routePoints: points, position: points[0])
+
+        // 2 km along route (< 10 km minDistanceKm), but ~5.5 km off-route (> 2 km threshold).
+        let t1 = VehicleTelemetry(timestamp: Date(timeIntervalSince1970: 20), socDisplay: 79)
+        let advice = monitor.onTelemetry(
+            telemetry: t1, plan: plan, routePoints: points,
+            position: LatLon(lat: 0.02, lon: 0.05)
+        )
+        #expect(advice?.contains("off the planned route") == true)
     }
 }

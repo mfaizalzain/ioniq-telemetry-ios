@@ -43,7 +43,7 @@ public enum Polyline {
             var shift = 0
             var sawTerminator = false
             while index < encoded.endIndex {
-                guard let ascii = encoded[index].asciiValue else { return nil }
+                guard let ascii = encoded[index].asciiValue, ascii >= 63 else { return nil }
                 index = encoded.index(after: index)
                 let chunk = Int(ascii) - 63
                 result |= (chunk & 0x1F) << shift

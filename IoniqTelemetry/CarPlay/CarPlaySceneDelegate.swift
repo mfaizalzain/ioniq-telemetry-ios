@@ -1,4 +1,4 @@
-import CarPlay
+@preconcurrency import CarPlay
 import CoreDomain
 
 /// CarPlay scene entry point.
@@ -9,21 +9,32 @@ import CoreDomain
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
 
     private var coordinator: CarPlayCoordinator?
+    private var initTask: Task<Void, Never>?
+    private var isDisconnected = false
 
     func templateApplicationScene(
         _ scene: CPTemplateApplicationScene,
         didConnect interfaceController: CPInterfaceController
     ) {
-        Task { @MainActor in
-            let services = AppServices.shared
+        isDisconnected = false
+        initTask?.cancel()
+        coordinator?.stop()
+
+        let services = AppServices.shared
+        // Install the root template synchronously so CarPlay never times out
+        // waiting on StoreKit or BLE auto-connect.
+        let coordinator = CarPlayCoordinator(
+            interfaceController: interfaceController,
+            services: services
+        )
+        self.coordinator = coordinator
+        coordinator.start()
+        CarPlayConnectionMonitor.shared.setConnected(true)
+
+        initTask = Task { [weak self] in
             await services.initialize()
-            let coordinator = CarPlayCoordinator(
-                interfaceController: interfaceController,
-                services: services
-            )
-            self.coordinator = coordinator
-            coordinator.start()
-            CarPlayConnectionMonitor.shared.setConnected(true)
+            guard !Task.isCancelled, let self, !self.isDisconnected else { return }
+            self.coordinator?.refreshAfterInitialize()
         }
     }
 
@@ -31,10 +42,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         _ scene: CPTemplateApplicationScene,
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
-        Task { @MainActor in
-            coordinator?.stop()
-            coordinator = nil
-            CarPlayConnectionMonitor.shared.setConnected(false)
-        }
+        isDisconnected = true
+        initTask?.cancel()
+        initTask = nil
+        coordinator?.stop()
+        coordinator = nil
+        CarPlayConnectionMonitor.shared.setConnected(false)
     }
 }

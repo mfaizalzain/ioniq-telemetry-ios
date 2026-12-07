@@ -6,6 +6,7 @@ struct DashboardView: View {
     @Environment(AppServices.self) private var services
     @Binding var selectedTab: AppTab
     @State private var viewModel: DashboardViewModel?
+    @State private var showAiAssistant = false
     var body: some View {
         NavigationStack {
             Group {
@@ -30,7 +31,33 @@ struct DashboardView: View {
             .toolbar {
                 if let viewModel {
                     ToolbarItem(placement: .topBarTrailing) {
-                        ConnectionBadge(state: ConnectionState(viewModel.connectionState), style: .plain)
+                        HStack(spacing: 12) {
+                            Button {
+                                showAiAssistant = true
+                            } label: {
+                                Image(systemName: "sparkles")
+                                    .foregroundStyle(Color.appAccent)
+                            }
+                            .accessibilityLabel("AI Assistant")
+
+                            ConnectionBadge(state: ConnectionState(viewModel.connectionState), style: .plain)
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showAiAssistant) {
+                if let viewModel {
+                    NavigationStack {
+                        AiAssistantChatView(viewModel: viewModel)
+                            .padding(.vertical, 8)
+                            .background(Color.appBackground)
+                            .navigationTitle("AI Assistant")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Done") { showAiAssistant = false }
+                                }
+                            }
                     }
                 }
             }
@@ -53,8 +80,8 @@ struct DashboardView: View {
                 BatteryHeroCard(viewModel: viewModel)
 
                 // Thermal tip — separate card below hero, only when relevant
-                if viewModel.thermalTip != nil {
-                    ThermalTipCard(tip: viewModel.thermalTip!, viewModel: viewModel)
+                if let tip = viewModel.thermalTip {
+                    ThermalTipCard(tip: tip, viewModel: viewModel)
                 }
 
                 // DC fast charge curve card
@@ -63,7 +90,7 @@ struct DashboardView: View {
                 }
 
                 // Safety alert banners
-                DashboardAlertBanners(telemetry: viewModel.telemetry)
+                DashboardAlertBanners(viewModel: viewModel)
 
                 // "Since Charge" trip row — shown only when trip data is available
                 if viewModel.hasTripData {
@@ -81,6 +108,31 @@ struct DashboardView: View {
                     vehicleName: viewModel.vehicleName,
                     trips: viewModel.recentTrips
                 )
+
+                // AI Assistant entry point
+                Button {
+                    showAiAssistant = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(Color.appAccent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("AI Assistant")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.appOnSurface)
+                            Text("Ask questions with live vehicle context")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .cardStyle(.secondary)
 
                 // AI-powered cards — shown only when telemetry data is available
                 if viewModel.hasData {
@@ -301,7 +353,7 @@ private struct ThermalTipCard: View {
                     Text("Battery Temperature")
                         .font(.subheadline.weight(.medium))
                     if let temp = viewModel.packTempC {
-                        Text("\(temp)°C")
+                        Text(viewModel.temperature(Float(temp)))
                             .font(.caption.weight(.semibold))
                     }
                     Spacer()
@@ -354,7 +406,9 @@ private struct TripStatRow: View {
 // MARK: - Alert Banners
 
 private struct DashboardAlertBanners: View {
-    let telemetry: VehicleTelemetry
+    let viewModel: DashboardViewModel
+
+    private var telemetry: VehicleTelemetry { viewModel.telemetry }
 
     private static let cellDeltaWarningV: Float = 0.030
     private static let cellDeltaAlertV: Float = 0.050
@@ -413,12 +467,13 @@ private struct DashboardAlertBanners: View {
 
         // Pack temperature
         if let maxTemp = maxModuleTemp {
+            let formattedTemp = viewModel.temperature(Float(maxTemp))
             if maxTemp >= Self.packTempHotC {
                 alerts.append(AlertBanner(
                     id: "pack_temp_hot",
                     icon: "thermometer.sun.fill",
                     title: "Battery Temperature Critical",
-                    message: "Pack at \(maxTemp)°C — maximum operating temperature exceeded",
+                    message: "Pack at \(formattedTemp) — maximum operating temperature exceeded",
                     isCritical: true
                 ))
             } else if maxTemp >= Self.packTempWarmC {
@@ -426,7 +481,7 @@ private struct DashboardAlertBanners: View {
                     id: "pack_temp_warm",
                     icon: "thermometer.medium",
                     title: "Battery Temperature Elevated",
-                    message: "Pack at \(maxTemp)°C",
+                    message: "Pack at \(formattedTemp)",
                     isCritical: false
                 ))
             }
@@ -612,8 +667,9 @@ private struct ChargeCurveCard: View {
     /// Linearly interpolate the charge curve to find power at any SOC between 10-80%.
     private func interpolatePower(at soc: Float) -> Float {
         let points = Self.curvePoints
-        guard soc >= points.first!.soc else { return points.first!.kw }
-        guard soc <= points.last!.soc else { return points.last!.kw }
+        guard let first = points.first, let last = points.last else { return 0 }
+        guard soc >= first.soc else { return first.kw }
+        guard soc <= last.soc else { return last.kw }
 
         for i in 0 ..< points.count - 1 {
             let a = points[i]
@@ -623,7 +679,7 @@ private struct ChargeCurveCard: View {
                 return a.kw + t * (b.kw - a.kw)
             }
         }
-        return points.last!.kw
+        return last.kw
     }
 }
 
@@ -757,8 +813,28 @@ struct TirePressureVisualizerCard: View {
     private func tireSquare(_ label: String, _ kpa: Float?, _ tempC: Float?) -> some View {
         let isLow = (kpa ?? .greatestFiniteMagnitude) < Self.lowPressureKpa
         let isWarning = (kpa ?? .greatestFiniteMagnitude) < (Self.lowPressureKpa + 15)
-        let psi = kpa.map { Int($0 * 0.145038) }
-        
+        let roundedPsi = kpa.map { Int(($0 * 0.145038).rounded()) }
+        let roundedKpa = kpa.map { Int($0.rounded()) }
+        let isImperial = viewModel.unitSystem == .imperial
+
+        let primaryText: String = {
+            if isImperial {
+                return roundedPsi.map { "\($0) PSI" } ?? "—"
+            }
+            return roundedKpa.map { "\($0) kPa" } ?? "—"
+        }()
+        let secondaryText: String = {
+            if isImperial {
+                return roundedKpa.map { "\($0) kPa" } ?? "—"
+            }
+            return roundedPsi.map { "\($0) PSI" } ?? "—"
+        }()
+        let accessibilityText: String = {
+            guard let psi = roundedPsi, let kpaVal = roundedKpa else { return "No data" }
+            let reading = isImperial ? "\(psi) PSI, \(kpaVal) kPa" : "\(kpaVal) kPa, \(psi) PSI"
+            return reading + (isLow ? ", low" : "")
+        }()
+
         let statusColor: Color = {
             if kpa == nil { return .secondary }
             if isLow { return Color.appRed }
@@ -774,12 +850,10 @@ struct TirePressureVisualizerCard: View {
                     .fill(statusColor)
                     .frame(width: 6, height: 6)
             }
-            // Primary: PSI
-            Text(psi.map { "\($0) PSI" } ?? "—")
+            Text(primaryText)
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(isLow ? Color.appRed : Color.appOnSurface)
-            // Secondary: kPa
-            Text(formattedKpa(kpa))
+            Text(secondaryText)
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
             Text(viewModel.temperature(tempC))
@@ -796,15 +870,6 @@ struct TirePressureVisualizerCard: View {
         .clipShape(RoundedRectangle(cornerRadius: .cornerSmall))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label) tire")
-        .accessibilityValue(
-            kpa == nil
-                ? "No data"
-                : "\(psi.map(String.init) ?? "—") PSI, \(viewModel.tirePressure(kpa)) kPa\(isLow ? ", low" : "")"
-        )
-    }
-
-    private func formattedKpa(_ kpa: Float?) -> String {
-        guard let kpa else { return "—" }
-        return "\(Int(kpa)) kPa"
+        .accessibilityValue(accessibilityText)
     }
 }

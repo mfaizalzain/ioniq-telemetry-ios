@@ -30,14 +30,18 @@ public final class PollingScheduler: @unchecked Sendable {
     }
 
     public func start(requests: [RequestDef]) {
-        stop()
-        lock.withLock {
+        let prevTask = lock.withLock { () -> Task<Void, Never>? in
+            let old = task
+            task = nil
             lastRunAt.removeAll()
             consecutiveFailures.removeAll()
             mutedUntil.removeAll()
+            currentHeader = nil
+            return old
         }
+        prevTask?.cancel()
 
-        task = Task { [weak self] in
+        let newTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -46,11 +50,22 @@ public final class PollingScheduler: @unchecked Sendable {
                 var due = requests
                     .filter { now >= (snapshot.1[$0.id] ?? 0) }
                     .filter { now - (snapshot.0[$0.id] ?? 0) >= $0.pollTier.intervalMs }
-                    .sorted { $0.pollTier.priority < $1.pollTier.priority }
+                    .sorted {
+                        if $0.pollTier.priority != $1.pollTier.priority {
+                            return $0.pollTier.priority < $1.pollTier.priority
+                        }
+                        return (snapshot.0[$0.id] ?? 0) < (snapshot.0[$1.id] ?? 0)
+                    }
 
                 if due.count > 3 {
-                    let lowest = due.map(\.pollTier.priority).max() ?? 2
-                    due = due.filter { $0.pollTier.priority != lowest }
+                    let minPriority = due.map(\.pollTier.priority).min()
+                    let maxPriority = due.map(\.pollTier.priority).max()
+                    if let minPriority, let maxPriority, minPriority < maxPriority {
+                        due = due.filter { $0.pollTier.priority != maxPriority }
+                    }
+                    if due.count > 3 {
+                        due = Array(due.prefix(3))
+                    }
                 }
 
                 for request in due.sorted(by: { $0.header < $1.header }) {
@@ -61,12 +76,29 @@ public final class PollingScheduler: @unchecked Sendable {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
+        lock.withLock { task = newTask }
     }
 
     public func stop() {
-        task?.cancel()
-        task = nil
-        lock.withLock { currentHeader = nil }
+        let running = lock.withLock { () -> Task<Void, Never>? in
+            let t = task
+            task = nil
+            currentHeader = nil
+            return t
+        }
+        running?.cancel()
+    }
+
+    /// Cancels the polling loop and waits for any in-flight adapter exchange to finish.
+    public func stopAndWait() async {
+        let running = lock.withLock { () -> Task<Void, Never>? in
+            let t = task
+            task = nil
+            currentHeader = nil
+            return t
+        }
+        running?.cancel()
+        await running?.value
     }
 
     private func execute(request: RequestDef) async {

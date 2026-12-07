@@ -75,7 +75,7 @@ public final class PidSweeper: @unchecked Sendable {
         let raw = try? await transport.send(command: framed, timeoutMs: 600)
         recorder?.record(command: framed, rawResponse: raw ?? "")
 
-        let lines = raw.map { cleanResponse(raw: $0, sentCommand: framed) } ?? []
+        let lines = (raw.map { cleanResponse(raw: $0, sentCommand: framed) } ?? [])
             .filter { $0.caseInsensitiveCompare("NO DATA") != .orderedSame }
             .filter { $0 != "?" }
         let joined = lines.joined(separator: "|")

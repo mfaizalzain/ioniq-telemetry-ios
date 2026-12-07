@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 /// The snapshot decides what "full" means, and the occupancy alert is only as
 /// trustworthy as that. Mirrors Android's `OccupancySnapshot` semantics:

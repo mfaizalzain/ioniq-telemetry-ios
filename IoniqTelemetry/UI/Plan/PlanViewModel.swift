@@ -1,5 +1,5 @@
 import Combine
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreLocation
 import CoreRouting
@@ -93,7 +93,16 @@ final class PlanViewModel {
 
     /// The card only appears behind the same gate as the rest of the AI features.
     var canUseAi: Bool {
-        isPro && preferences.aiKey != nil && !preferences.aiKey!.isEmpty && preferences.aiFeaturesEnabled
+        isPro && !(preferences.aiKey ?? "").isEmpty && preferences.aiFeaturesEnabled
+    }
+
+    var unitSystem: UnitSystem { preferences.unitSystem }
+
+    func formatDistance(km: Double, decimals: Int = 1) -> String {
+        if unitSystem == .imperial {
+            return String(format: "%.\(decimals)f mi", km * 0.621371)
+        }
+        return String(format: "%.\(decimals)f km", km)
     }
 
     var aiProviderLabel: String { preferences.aiProvider.label }
@@ -196,9 +205,9 @@ final class PlanViewModel {
             await loadNearbyChargers(requestPermission: true)
             if aiError != nil { return }
             if !nearbyChargers.isEmpty {
-                aiInterpretation = "Found \(nearbyChargers.count) charging stations within \(Int(ChargerRepository.nearbyRadiusKm)) km."
+                aiInterpretation = "Found \(nearbyChargers.count) charging stations within \(formatDistance(km: ChargerRepository.nearbyRadiusKm, decimals: 0))."
             } else {
-                aiInterpretation = "No chargers found within \(Int(ChargerRepository.nearbyRadiusKm)) km of your location."
+                aiInterpretation = "No chargers found within \(formatDistance(km: ChargerRepository.nearbyRadiusKm, decimals: 0)) of your location."
             }
             return
         }
@@ -221,9 +230,8 @@ final class PlanViewModel {
         Keep your response concise (2-3 sentences).
         """
 
-        let aiService = AiService()
         do {
-            let response = try await aiService.askCopilotWithContext(
+            let response = try await services.aiService.askCopilotWithContext(
                 query: prompt,
                 telemetryContext: locationContext,
                 apiKey: apiKey,
@@ -349,9 +357,13 @@ final class PlanViewModel {
         }
         do {
             let results = try await services.geocoding.search(query, near: near)
+            guard !Task.isCancelled else { return }
             update(slot) { $0.suggestions = results }
             routingNotice = results.isEmpty ? "No places matched \u{201C}\(query)\u{201D}." : nil
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             update(slot) { $0.suggestions = [] }
             routingNotice = error.localizedDescription
         }
@@ -419,7 +431,7 @@ final class PlanViewModel {
                 corridorKm: Double(corridorRadiusKm)
             )
             guard !chargers.isEmpty else {
-                errorMessage = "No usable chargers within \(Int(corridorRadiusKm)) km of this route. Try widening the corridor."
+                errorMessage = "No usable chargers within \(formatDistance(km: Double(corridorRadiusKm), decimals: 0)) of this route. Try widening the corridor."
                 statusMessage = nil
                 return
             }
@@ -853,6 +865,7 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
     }
 
     private func requestLocationIfAuthorized() {
+        guard !continuations.isEmpty else { return }
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
             manager.requestLocation()

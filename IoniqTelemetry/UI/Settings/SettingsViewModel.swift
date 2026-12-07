@@ -1,5 +1,5 @@
 import Combine
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreOBD
 import CoreRouting
@@ -55,9 +55,12 @@ final class SettingsViewModel {
 
     private let services: AppServices
     private var cancellables = Set<AnyCancellable>()
+    private var bleScannerBound = false
 
     init(services: AppServices) {
         self.services = services
+        self.preferences = services.preferences.currentPreferences
+        self.isPro = services.isPro
 
         services.preferences.preferences
             .receive(on: DispatchQueue.main)
@@ -78,7 +81,11 @@ final class SettingsViewModel {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.placesApiCalls = $0 }
             .store(in: &cancellables)
+    }
 
+    private func bindBleScannerIfNeeded() {
+        guard !bleScannerBound else { return }
+        bleScannerBound = true
         services.bleScanner.devices
             .sink { [weak self] in self?.discoveredAdapters = $0 }
             .store(in: &cancellables)
@@ -112,12 +119,16 @@ final class SettingsViewModel {
     // MARK: - Adapter control
 
     func startScan() {
+        bindBleScannerIfNeeded()
         adapterError = services.bleScanner.unavailableReason
         guard adapterError == nil else { return }
         services.bleScanner.start()
     }
 
-    func stopScan() { services.bleScanner.stop() }
+    func stopScan() {
+        guard bleScannerBound else { return }
+        services.bleScanner.stop()
+    }
 
     func connect(to device: ObdDevice) async {
         isConnecting = true
@@ -255,20 +266,34 @@ final class SettingsViewModel {
     }
 
     func setAutoBackupEnabled(_ enabled: Bool) {
-        update { $0.autoBackupEnabled = enabled }
-        AppServices.shared.scheduleOrCancelAutoBackup()
+        let freq = preferences.autoBackupFrequency
+        Task {
+            await services.preferences.update { current in
+                var next = current
+                next.autoBackupEnabled = enabled
+                return next
+            }
+            services.scheduleOrCancelAutoBackup(enabled: enabled, frequency: freq)
+        }
     }
 
     func setAutoBackupFrequency(_ frequency: AutoBackupFrequency) {
-        update { $0.autoBackupFrequency = frequency }
-        AppServices.shared.scheduleOrCancelAutoBackup()
+        let enabled = preferences.autoBackupEnabled
+        Task {
+            await services.preferences.update { current in
+                var next = current
+                next.autoBackupFrequency = frequency
+                return next
+            }
+            services.scheduleOrCancelAutoBackup(enabled: enabled, frequency: frequency)
+        }
     }
 
     /// Performs an immediate backup to the persistent autobackup directory and
     /// records the timestamp so the UI reflects it straight away.
     func performAutoBackup() async throws {
         let directory = AppServices.autoBackupDirectory()
-        try services.backup.exportToPersistentFile(preferences: preferences, directory: directory)
+        _ = try services.backup.exportToPersistentFile(preferences: preferences, directory: directory)
         // Update last-backup timestamp in preferences so the UI updates.
         let now = Date()
         await services.preferences.update { prefs in

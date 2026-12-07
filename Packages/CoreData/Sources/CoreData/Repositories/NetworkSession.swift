@@ -39,12 +39,12 @@ public extension URLSession {
     /// later succeeds. Mirrors Android's `RetryInterceptor`, and is deliberately
     /// narrow for the same reasons:
     ///
-    /// - Only transient transport errors and 5xx are retried. **429 is not**: the
-    ///   caller's key is over quota, and hammering it is the one response
-    ///   guaranteed to make that worse.
-    /// - 5xx is retried **for GET only**. Every POST here (Places, Gemini, ORS)
-    ///   bills the driver's own key per call, and a 5xx does not prove the work
-    ///   did not happen — so retrying a POST can charge twice for one request.
+    /// - Transient transport errors and 5xx are retried **for GET only**. Every
+    ///   POST here (Places, Gemini, ORS) bills the driver's own key per call, and
+    ///   neither a timeout nor a 5xx proves the work did not happen — so retrying
+    ///   a POST can charge twice or thrice for one request.
+    /// - **429 is never retried**: the caller's key is over quota, and hammering it
+    ///   is the one response guaranteed to make that worse.
     /// - Being plainly offline fails fast. Three DNS attempts with no network just
     ///   makes the user wait `maxAttempts`× longer to be told the same thing.
     func dataWithRetry(for request: URLRequest) async throws -> (Data, URLResponse) {
@@ -71,7 +71,7 @@ public extension URLSession {
                 lastError = URLError(.badServerResponse)
             } catch let error as URLError where Self.isOffline(error) {
                 throw error
-            } catch let error as URLError where Self.isTransient(error) {
+            } catch let error as URLError where isGet && Self.isTransient(error) && attempt < maxAttempts - 1 {
                 lastError = error
             }
         }

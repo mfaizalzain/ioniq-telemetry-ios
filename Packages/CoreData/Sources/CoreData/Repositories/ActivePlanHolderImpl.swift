@@ -39,11 +39,14 @@ public final class ActivePlanHolderImpl: ActivePlanHolder, @unchecked Sendable {
     public init() {}
 
     public func setPlan(_ plan: TripPlan?) {
+        lock.withLock {
+            pendingReroutePoints = []
+            _pendingReroute.value = nil
+        }
         _activePlan.value = plan
         // Advice describes the old plan; carrying it over would be a lie about the
         // new one.
         _replanAdvice.value = nil
-        _pendingReroute.value = nil
     }
 
     public func setRoute(_ points: [LatLon]) {
@@ -51,12 +54,14 @@ public final class ActivePlanHolderImpl: ActivePlanHolder, @unchecked Sendable {
     }
 
     public func clearPlan() {
+        lock.withLock {
+            pendingReroutePoints = []
+            _pendingReroute.value = nil
+        }
         _activePlan.value = nil
         _routePoints.value = []
         _replanAdvice.value = nil
-        _pendingReroute.value = nil
         _isNavigating.value = false
-        lock.withLock { pendingReroutePoints = [] }
     }
 
     public func setReplanAdvice(_ message: String?) {
@@ -72,18 +77,24 @@ public final class ActivePlanHolderImpl: ActivePlanHolder, @unchecked Sendable {
     }
 
     public func setPendingReroute(_ plan: TripPlan, points: [LatLon]) {
-        lock.withLock { pendingReroutePoints = points }
-        _pendingReroute.value = plan
+        lock.withLock {
+            pendingReroutePoints = points
+            _pendingReroute.value = plan
+        }
     }
 
     public func commitPendingReroute() -> TripPlan? {
-        guard let plan = _pendingReroute.value else { return nil }
-        let points = lock.withLock { pendingReroutePoints }
+        let committed: (TripPlan, [LatLon])? = lock.withLock {
+            guard let plan = _pendingReroute.value else { return nil }
+            let points = pendingReroutePoints
+            _pendingReroute.value = nil
+            pendingReroutePoints = []
+            return (plan, points)
+        }
+        guard let (plan, points) = committed else { return nil }
         _activePlan.value = plan
         _routePoints.value = points
         _replanAdvice.value = nil
-        _pendingReroute.value = nil
-        lock.withLock { pendingReroutePoints = [] }
         return plan
     }
 }

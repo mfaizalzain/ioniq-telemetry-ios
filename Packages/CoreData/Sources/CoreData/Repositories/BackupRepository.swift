@@ -30,10 +30,18 @@ public final class BackupRepository: @unchecked Sendable {
     // MARK: - Export
 
     public func export(preferences prefs: UserPreferences) throws -> Data {
+        try encodeBackup(preferences: prefs, prettyPrinted: true, includeSecrets: true)
+    }
+
+    private func encodeBackup(
+        preferences prefs: UserPreferences,
+        prettyPrinted: Bool,
+        includeSecrets: Bool
+    ) throws -> Data {
         let backup = Backup(
             formatVersion: Self.formatVersion,
             exportedAt: Date(),
-            settings: BackupSettings(prefs),
+            settings: BackupSettings(prefs, includeSecrets: includeSecrets),
             trips: try modelContext.fetch(FetchDescriptor<TripEntity>()).map(BackupTrip.init),
             samples: try modelContext.fetch(FetchDescriptor<SampleEntity>()).map(BackupSample.init),
             chargeSessions: try modelContext.fetch(FetchDescriptor<ChargeSessionEntity>())
@@ -45,8 +53,16 @@ public final class BackupRepository: @unchecked Sendable {
         // No date strategy: `WireDate` encodes epoch millis itself, so the shared
         // format does not depend on a coder-wide setting.
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = prettyPrinted ? [.prettyPrinted, .sortedKeys] : [.sortedKeys]
         return try encoder.encode(backup)
+    }
+
+    private static func makeFilenameFormatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = format
+        return formatter
     }
 
     /// Exports a backup directly to a timestamped file in the given directory and
@@ -56,14 +72,17 @@ public final class BackupRepository: @unchecked Sendable {
     /// - Returns: The URL of the newly written file.
     public func exportToPersistentFile(preferences prefs: UserPreferences, directory: URL) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var excludedDir = directory
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? excludedDir.setResourceValues(resourceValues)
 
-        let data = try export(preferences: prefs)
+        let data = try encodeBackup(preferences: prefs, prettyPrinted: false, includeSecrets: false)
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let formatter = Self.makeFilenameFormatter("yyyyMMdd-HHmmss")
         let filename = "ioniq-telemetry-auto-\(formatter.string(from: Date())).json"
         let fileURL = directory.appendingPathComponent(filename)
-        try data.write(to: fileURL, options: .atomic)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
 
         // Prune: keep last 5, delete the oldest ones.
         let contents = try FileManager.default.contentsOfDirectory(
@@ -120,9 +139,18 @@ public final class BackupRepository: @unchecked Sendable {
     ///   - destination: Where to write the copy (e.g. a temporary file for sharing).
     /// - Returns: `true` if the file was found and copied successfully.
     public static func exportAutoBackupFile(stamp: String, from directory: URL, to destination: URL) -> Bool {
+        guard !stamp.isEmpty,
+              !stamp.contains("/"),
+              !stamp.contains("\\"),
+              !stamp.contains("..")
+        else { return false }
+
         let source = directory.appendingPathComponent("ioniq-telemetry-auto-\(stamp).json")
         guard FileManager.default.fileExists(atPath: source.path) else { return false }
         do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
             try FileManager.default.copyItem(at: source, to: destination)
             return true
         } catch {
@@ -145,8 +173,7 @@ public final class BackupRepository: @unchecked Sendable {
     }
 
     public static func suggestedFilename(now: Date = Date()) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd-HHmm"
+        let formatter = makeFilenameFormatter("yyyy-MM-dd-HHmm")
         return "ioniq-telemetry-backup-\(formatter.string(from: now)).json"
     }
 
@@ -182,38 +209,43 @@ public final class BackupRepository: @unchecked Sendable {
             throw BackupError.tooNew(backup.formatVersion)
         }
 
-        // `id` is a unique attribute on each of these, so inserting a row that is
-        // already there replaces it instead of duplicating it.
-        for trip in backup.trips {
-            modelContext.insert(trip.entity)
-        }
-        for session in backup.chargeSessions {
-            modelContext.insert(session.entity)
-        }
-        for saved in backup.savedPlans {
-            modelContext.insert(saved.entity)
-        }
-        for place in backup.savedPlaces {
-            modelContext.insert(place.entity)
-        }
+        try await MainActor.run {
+            do {
+                // `id` is a unique attribute on each of these, so inserting a row that is
+                // already there replaces it instead of duplicating it.
+                for trip in backup.trips {
+                    modelContext.insert(trip.entity)
+                }
+                for session in backup.chargeSessions {
+                    modelContext.insert(session.entity)
+                }
+                for saved in backup.savedPlans {
+                    modelContext.insert(saved.entity)
+                }
+                for place in backup.savedPlaces {
+                    modelContext.insert(place.entity)
+                }
 
-        // Samples carry no id of their own, so they can't upsert. Replace the whole
-        // sample run of every trip the backup mentions: the file is the authority
-        // for those trips, and anything else double-imports the run.
-        let restoredTripIds = Set(backup.samples.map(\.tripId))
-        for tripId in restoredTripIds {
-            let existing = try modelContext.fetch(
-                FetchDescriptor<SampleEntity>(predicate: #Predicate { $0.tripId == tripId })
-            )
-            for sample in existing {
-                modelContext.delete(sample)
+                // Samples carry no id of their own, so they can't upsert. Replace the whole
+                // sample run of every trip the backup mentions: the file is the authority
+                // for those trips, and anything else double-imports the run.
+                let restoredTripIds = Set(backup.samples.map(\.tripId))
+                if !restoredTripIds.isEmpty {
+                    let existingSamples = try modelContext.fetch(FetchDescriptor<SampleEntity>())
+                    for sample in existingSamples where restoredTripIds.contains(sample.tripId) {
+                        modelContext.delete(sample)
+                    }
+                }
+                for sample in backup.samples {
+                    modelContext.insert(sample.entity)
+                }
+
+                try modelContext.save()
+            } catch {
+                modelContext.rollback()
+                throw error
             }
         }
-        for sample in backup.samples {
-            modelContext.insert(sample.entity)
-        }
-
-        try modelContext.save()
 
         var settingsRestored = false
         if let settings = backup.settings {
@@ -300,7 +332,7 @@ struct WireDate: Codable, Equatable, Sendable {
     }
 }
 
-private struct Backup: Codable {
+private struct Backup: Codable, Sendable {
     let formatVersion: Int
     let exportedAt: WireDate
     let settings: BackupSettings?
@@ -373,7 +405,7 @@ private struct Backup: Codable {
 /// The subset of preferences worth carrying between installs. API keys are
 /// included — they are the user's own credentials and losing them on restore is
 /// the most annoying possible outcome — so the file must be treated as sensitive.
-private struct BackupSettings: Codable {
+private struct BackupSettings: Codable, Sendable {
     var activeProfileId: String?
     var customUsableBatteryKwh: Float?
     var customVehicleName: String?
@@ -410,7 +442,7 @@ private struct BackupSettings: Codable {
     var lastObdDeviceName: String?
     var lastObdTransportType: String?
 
-    init(_ prefs: UserPreferences) {
+    init(_ prefs: UserPreferences, includeSecrets: Bool = true) {
         activeProfileId = prefs.activeProfileId
         customUsableBatteryKwh = prefs.customUsableBatteryKwh
         customVehicleName = prefs.customVehicleName
@@ -421,9 +453,9 @@ private struct BackupSettings: Codable {
         payloadMassKg = prefs.payloadMassKg
         priceWeight = prefs.priceWeight
         routingProvider = prefs.routingProvider.rawValue
-        googleMapsApiKey = prefs.googleMapsApiKey
-        orsApiKey = prefs.orsApiKey
-        geminiApiKey = prefs.geminiApiKey
+        googleMapsApiKey = includeSecrets ? prefs.googleMapsApiKey : nil
+        orsApiKey = includeSecrets ? prefs.orsApiKey : nil
+        geminiApiKey = includeSecrets ? prefs.geminiApiKey : nil
         aiFeaturesEnabled = prefs.aiFeaturesEnabled
         aiCoachingEnabled = prefs.aiCoachingEnabled
         chargerOccupancyAlerts = prefs.chargerOccupancyAlerts
@@ -436,9 +468,9 @@ private struct BackupSettings: Codable {
         autoBackupLastRunAt = prefs.lastAutoBackupDate
             .map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
         lastAutoBackupDate = nil
-        deepseekApiKey = prefs.deepseekApiKey
+        deepseekApiKey = includeSecrets ? prefs.deepseekApiKey : nil
         aiProvider = prefs.aiProvider.rawValue
-        openChargeMapApiKey = prefs.openChargeMapApiKey
+        openChargeMapApiKey = includeSecrets ? prefs.openChargeMapApiKey : nil
         connectorTypes = prefs.connectorTypes.map(\.rawValue).sorted()
         dynamicColor = prefs.dynamicColor
         lastObdDeviceAddress = prefs.lastObdDeviceAddress
@@ -501,7 +533,7 @@ private struct BackupSettings: Codable {
     }
 }
 
-private struct BackupTrip: Codable {
+private struct BackupTrip: Codable, Sendable {
     let id: String
     let startTime: WireDate
     let endTime: WireDate?
@@ -515,6 +547,26 @@ private struct BackupTrip: Codable {
     /// Was missing from format 1 on iOS, so exporting dropped the briefing and
     /// restoring overwrote the row with a nil one. Android carried it all along.
     let aiBriefing: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, startTime, endTime, startSoc, endSoc, distanceKm, energyUsedKwh
+        case avgConsumptionKwhPer100km, ambientTempAvgC, note, aiBriefing
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        startTime = try c.decodeIfPresent(WireDate.self, forKey: .startTime) ?? WireDate(Date(timeIntervalSince1970: 0))
+        endTime = try c.decodeIfPresent(WireDate.self, forKey: .endTime)
+        startSoc = try c.decodeIfPresent(Float.self, forKey: .startSoc) ?? 0
+        endSoc = try c.decodeIfPresent(Float.self, forKey: .endSoc)
+        distanceKm = try c.decodeIfPresent(Float.self, forKey: .distanceKm) ?? 0
+        energyUsedKwh = try c.decodeIfPresent(Float.self, forKey: .energyUsedKwh) ?? 0
+        avgConsumptionKwhPer100km = try c.decodeIfPresent(Float.self, forKey: .avgConsumptionKwhPer100km)
+        ambientTempAvgC = try c.decodeIfPresent(Float.self, forKey: .ambientTempAvgC)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        aiBriefing = try c.decodeIfPresent(String.self, forKey: .aiBriefing)
+    }
 
     init(_ e: TripEntity) {
         id = e.id
@@ -542,7 +594,7 @@ private struct BackupTrip: Codable {
     }
 }
 
-private struct BackupSample: Codable {
+private struct BackupSample: Codable, Sendable {
     let tripId: String
     let timestamp: WireDate
     let soc: Float?
@@ -553,6 +605,24 @@ private struct BackupSample: Codable {
     let elevationM: Float?
     let ambientTempC: Float?
     let packTempC: Float?
+
+    enum CodingKeys: String, CodingKey {
+        case tripId, timestamp, soc, powerKw, speedKph, lat, lon, elevationM, ambientTempC, packTempC
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tripId = try c.decodeIfPresent(String.self, forKey: .tripId) ?? ""
+        timestamp = try c.decodeIfPresent(WireDate.self, forKey: .timestamp) ?? WireDate(Date(timeIntervalSince1970: 0))
+        soc = try c.decodeIfPresent(Float.self, forKey: .soc)
+        powerKw = try c.decodeIfPresent(Float.self, forKey: .powerKw)
+        speedKph = try c.decodeIfPresent(Float.self, forKey: .speedKph)
+        lat = try c.decodeIfPresent(Double.self, forKey: .lat)
+        lon = try c.decodeIfPresent(Double.self, forKey: .lon)
+        elevationM = try c.decodeIfPresent(Float.self, forKey: .elevationM)
+        ambientTempC = try c.decodeIfPresent(Float.self, forKey: .ambientTempC)
+        packTempC = try c.decodeIfPresent(Float.self, forKey: .packTempC)
+    }
 
     init(_ e: SampleEntity) {
         tripId = e.tripId
@@ -576,7 +646,7 @@ private struct BackupSample: Codable {
     }
 }
 
-private struct BackupChargeSession: Codable {
+private struct BackupChargeSession: Codable, Sendable {
     let id: String
     let startTime: WireDate
     let endTime: WireDate?
@@ -588,6 +658,26 @@ private struct BackupChargeSession: Codable {
     let chargeType: String
     let packTempStartC: Float?
     let chargerId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, startTime, endTime, startSoc, endSoc, energyAddedKwh
+        case peakPowerKw, avgPowerKw, chargeType, packTempStartC, chargerId
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        startTime = try c.decodeIfPresent(WireDate.self, forKey: .startTime) ?? WireDate(Date(timeIntervalSince1970: 0))
+        endTime = try c.decodeIfPresent(WireDate.self, forKey: .endTime)
+        startSoc = try c.decodeIfPresent(Float.self, forKey: .startSoc) ?? 0
+        endSoc = try c.decodeIfPresent(Float.self, forKey: .endSoc)
+        energyAddedKwh = try c.decodeIfPresent(Float.self, forKey: .energyAddedKwh) ?? 0
+        peakPowerKw = try c.decodeIfPresent(Float.self, forKey: .peakPowerKw) ?? 0
+        avgPowerKw = try c.decodeIfPresent(Float.self, forKey: .avgPowerKw) ?? 0
+        chargeType = try c.decodeIfPresent(String.self, forKey: .chargeType) ?? "DC"
+        packTempStartC = try c.decodeIfPresent(Float.self, forKey: .packTempStartC)
+        chargerId = try c.decodeIfPresent(String.self, forKey: .chargerId)
+    }
 
     init(_ e: ChargeSessionEntity) {
         id = e.id
@@ -616,11 +706,23 @@ private struct BackupChargeSession: Codable {
 
 /// Named for the shared wire format (`savedPlans`); the local entity is still
 /// `SavedTripEntity`. Both sides carry the same `planJson`.
-private struct BackupSavedPlan: Codable {
+private struct BackupSavedPlan: Codable, Sendable {
     let id: String
     let name: String
     let planJson: String
     let createdAt: WireDate
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, planJson, createdAt
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        planJson = try c.decodeIfPresent(String.self, forKey: .planJson) ?? "{}"
+        createdAt = try c.decodeIfPresent(WireDate.self, forKey: .createdAt) ?? WireDate(Date(timeIntervalSince1970: 0))
+    }
 
     init(_ e: SavedTripEntity) {
         id = e.id
@@ -634,13 +736,27 @@ private struct BackupSavedPlan: Codable {
     }
 }
 
-private struct BackupSavedPlace: Codable {
+private struct BackupSavedPlace: Codable, Sendable {
     let id: String
     let name: String
     let category: String
     let lat: Double
     let lon: Double
     let createdAt: WireDate
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, category, lat, lon, createdAt
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "CUSTOM"
+        lat = try c.decodeIfPresent(Double.self, forKey: .lat) ?? 0
+        lon = try c.decodeIfPresent(Double.self, forKey: .lon) ?? 0
+        createdAt = try c.decodeIfPresent(WireDate.self, forKey: .createdAt) ?? WireDate(Date(timeIntervalSince1970: 0))
+    }
 
     init(_ e: SavedPlaceEntity) {
         id = e.id

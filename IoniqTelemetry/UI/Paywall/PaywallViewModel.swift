@@ -1,6 +1,6 @@
 import Combine
 import os
-import CoreData
+import CorePersistence
 import CoreDomain
 import Foundation
 import StoreKit
@@ -102,6 +102,7 @@ final class PaywallViewModel {
         guard purchaseInProgress == nil else { return }
         isLoading = true
         pendingApproval = false
+        errorMessage = nil
         defer { isLoading = false }
         do {
             try await AppStore.sync()

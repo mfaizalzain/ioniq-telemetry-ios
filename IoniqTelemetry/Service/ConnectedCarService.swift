@@ -1,6 +1,6 @@
 import Combine
 import os
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreRouting
 import Foundation
@@ -41,10 +41,15 @@ final class ConnectedCarService {
     private var chargeAlerts: ChargeAlertMonitor!
     private var tirePressure: TirePressureMonitor!
     private var healthEstimator: BatteryHealthEstimator!
+    private var healthEstimatorProfileId: String
+    private var healthEstimatorCustomKwh: Float?
 
     private var cancellables = Set<AnyCancellable>()
     private var isRunning = false
     private var lastTelemetry = VehicleTelemetry()
+    /// Serializes async trip start/end/orphan-cleanup transitions so an in-flight
+    /// `endTrip` can never finalize a newly started trip.
+    private var tripLifecycleTask: Task<Void, Never>?
 
     /// Re-solves the remaining route with the driver's fitted calibration — the
     /// occupancy reroute must see the same consumption the live estimates do.
@@ -87,6 +92,14 @@ final class ConnectedCarService {
     init(services: AppServices) {
         self.services = services
 
+        healthEstimatorProfileId = services.userPreferences.activeProfileId
+        healthEstimatorCustomKwh = services.userPreferences.customUsableBatteryKwh
+        healthEstimator = BatteryHealthEstimator(
+            ratedUsableKwh: Ioniq5RoutingConstants.usableKwhForProfile(
+                healthEstimatorProfileId,
+                customKwh: healthEstimatorCustomKwh
+            )
+        )
         chargeAlerts = ChargeAlertMonitor { [weak self] threshold, soc in
             self?.postChargeAlert(threshold: threshold, soc: soc)
         }
@@ -104,12 +117,6 @@ final class ConnectedCarService {
                 return OccupancyAlertMonitor.OccupancyReport(stopChargerOccupied: matched?.isOccupied)
             }
         )
-        healthEstimator = BatteryHealthEstimator(
-            ratedUsableKwh: Ioniq5RoutingConstants.usableKwhForProfile(
-                services.userPreferences.activeProfileId,
-                customKwh: services.userPreferences.customUsableBatteryKwh
-            )
-        )
     }
 
     // MARK: - Lifecycle
@@ -121,6 +128,24 @@ final class ConnectedCarService {
         services.rawTelemetry
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.consume($0) }
+            .store(in: &cancellables)
+
+        services.preferences.preferences
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] prefs in
+                guard let self else { return }
+                guard prefs.activeProfileId != self.healthEstimatorProfileId
+                    || prefs.customUsableBatteryKwh != self.healthEstimatorCustomKwh else { return }
+                self.healthEstimatorProfileId = prefs.activeProfileId
+                self.healthEstimatorCustomKwh = prefs.customUsableBatteryKwh
+                self.healthEstimator = BatteryHealthEstimator(
+                    ratedUsableKwh: Ioniq5RoutingConstants.usableKwhForProfile(
+                        prefs.activeProfileId,
+                        customKwh: prefs.customUsableBatteryKwh
+                    )
+                )
+                self.estimatedSohPercent = nil
+            }
             .store(in: &cancellables)
 
         // GPS follows the adapter rather than the app: with nothing connected
@@ -155,7 +180,7 @@ final class ConnectedCarService {
         // the relaunch backstop — finalizeStaleTripIfNeeded below only covers the
         // in-memory session from this launch.
         let tripLog = services.tripLog
-        Task {
+        enqueueTripLifecycle {
             do {
                 try tripLog.finalizeOrphanedTrips()
             } catch {
@@ -292,6 +317,16 @@ final class ConnectedCarService {
         }
     }
 
+    /// Runs trip start/end/orphan operations strictly one after another on the
+    /// main actor so an awaiting `endTrip` can never close a trip started after it.
+    private func enqueueTripLifecycle(_ work: @escaping @MainActor () async -> Void) {
+        let previous = tripLifecycleTask
+        tripLifecycleTask = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+    }
+
     /// Closes an in-progress trip when the adapter drops or the pipeline is torn down.
     ///
     /// `DriveMonitor` only emits `.end` from a telemetry frame, and once the adapter
@@ -300,16 +335,16 @@ final class ConnectedCarService {
     /// "in progress" forever. `endTrip` is idempotent (it no-ops without an active
     /// trip id), so racing the frame-driven path here cannot finalize twice.
     private func finalizeActiveTrip() {
-        let wasActive = driveMonitor.tripActive
+        let wasActive = driveMonitor.tripActive || isTripActive
         let telemetry = lastTelemetry
         isTripActive = false
 
         let tripLog = services.tripLog
-        Task {
+        enqueueTripLifecycle { [weak self] in
             do {
                 if wasActive {
                     try await tripLog.endTrip(telemetry: telemetry)
-                    await updateCalibration()
+                    await self?.updateCalibration()
                 } else {
                     // No trip to close, but samples may still be buffered from one
                     // the frame-driven path already ended.
@@ -326,7 +361,7 @@ final class ConnectedCarService {
     func appDidBecomeActive() {
         // Relaunch backstop for trips the OS killed mid-drive (see start()).
         let tripLog = services.tripLog
-        Task {
+        enqueueTripLifecycle {
             do {
                 try tripLog.finalizeOrphanedTrips()
             } catch {
@@ -471,7 +506,7 @@ final class ConnectedCarService {
 
         // Only check occupancy when actively navigating — the plan may be a saved
         // trip being reviewed.
-        guard (services.activePlan as? ActivePlanHolderImpl)?.currentIsNavigating ?? false else { return }
+        guard services.activePlan.currentIsNavigating else { return }
 
         Task { [weak self] in
             guard let self else { return }
@@ -616,17 +651,21 @@ final class ConnectedCarService {
                 finalizeActiveTrip()
             }
             isTripActive = true
-            do {
-                try services.tripLog.startTrip(telemetry: telemetry)
-            } catch {
-                log.error("[ConnectedCarService] startTrip failed: \(error.localizedDescription)")
+            enqueueTripLifecycle { [weak self] in
+                guard let self else { return }
+                do {
+                    try self.services.tripLog.startTrip(telemetry: telemetry)
+                } catch {
+                    log.error("[ConnectedCarService] startTrip failed: \(error.localizedDescription)")
+                }
             }
         case .end:
             isTripActive = false
-            Task {
+            enqueueTripLifecycle { [weak self] in
+                guard let self else { return }
                 do {
-                    try await services.tripLog.endTrip(telemetry: telemetry)
-                    await updateCalibration()
+                    try await self.services.tripLog.endTrip(telemetry: telemetry)
+                    await self.updateCalibration()
                 } catch {
                     log.error("[ConnectedCarService] endTrip failed: \(error.localizedDescription)")
                 }
@@ -714,7 +753,15 @@ final class ConnectedCarService {
     }
 
     private func postTireAlert(_ low: [(String, Int)]) {
-        let detail = low.map { "\($0.0) \($0.1) kPa" }.joined(separator: ", ")
+        guard !low.isEmpty else { return }
+        let isImperial = services.userPreferences.unitSystem == .imperial
+        let detail = low.map { wheel, kpa in
+            if isImperial {
+                let psi = Int((Double(kpa) * 0.145038).rounded())
+                return "\(wheel) \(psi) PSI"
+            }
+            return "\(wheel) \(kpa) kPa"
+        }.joined(separator: ", ")
         Task {
             await notifier.post(
                 .tirePressure,

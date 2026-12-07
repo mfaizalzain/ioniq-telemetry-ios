@@ -1,4 +1,4 @@
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreUI
 import SwiftUI
@@ -14,14 +14,16 @@ struct AIDigestSection: View {
     let vehicleName: String
     let trips: [TripEntity]
 
+    @Environment(AppServices.self) private var services
+
     @State private var expanded = false
     @State private var digestText: String?
     @State private var selectedPeriod: DigestPeriod = .weekly
     @State private var lastFetchedPeriod: DigestPeriod = .weekly
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var loadTask: Task<Void, Never>?
 
-    private let aiService = AiService()
     private let countryCode = Locale.current.region?.identifier
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -34,7 +36,7 @@ struct AIDigestSection: View {
                     if expanded && (digestText == nil || selectedPeriod != lastFetchedPeriod)
                         && !isLoading
                         && isPro && aiFeaturesEnabled && aiKey?.isEmpty == false && !trips.isEmpty {
-                        Task { await loadDigest() }
+                        startLoad()
                     }
                 } label: {
                     HStack(spacing: 8) {
@@ -66,7 +68,7 @@ struct AIDigestSection: View {
                             Spacer()
                             if digestText != nil {
                                 Button {
-                                    Task { await loadDigest() }
+                                    startLoad()
                                 } label: {
                                     Image(systemName: "arrow.clockwise")
                                         .font(.caption)
@@ -100,59 +102,82 @@ struct AIDigestSection: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if let errorMessage {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text("Could not generate digest")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Color.appAmber)
                             Text(errorMessage)
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
+                            Button("Retry") {
+                                startLoad()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .tint(Color.appAccent)
                         }
                     }
                 }
             }
             .cardStyle(.secondary)
         .onChange(of: selectedPeriod) { _, newPeriod in
-            if expanded && newPeriod != lastFetchedPeriod {
-                Task { await loadDigest() }
+            if expanded && (newPeriod != lastFetchedPeriod || isLoading) {
+                startLoad()
             }
         }
+        .onDisappear {
+            loadTask?.cancel()
+            loadTask = nil
+        }
+    }
+
+    private func startLoad() {
+        loadTask?.cancel()
+        loadTask = Task { await loadDigest() }
     }
 
     @MainActor
     private func loadDigest() async {
         guard isPro, aiFeaturesEnabled, let apiKey = aiKey, !apiKey.isEmpty, !trips.isEmpty else { return }
+        let period = selectedPeriod
         isLoading = true
         errorMessage = nil
         digestText = nil
-        lastFetchedPeriod = selectedPeriod
+        lastFetchedPeriod = period
 
         let filteredTrips = trips.filter { trip in
             let age = Date().timeIntervalSince(trip.startTime)
-            switch selectedPeriod {
+            switch period {
             case .weekly: return age <= 7 * 24 * 3600
             case .monthly: return age <= 30 * 24 * 3600
             }
         }
 
         guard !filteredTrips.isEmpty else {
-            digestText = "No trips recorded this \(selectedPeriod.label.lowercased())."
+            guard !Task.isCancelled else { return }
+            digestText = "No trips recorded this \(period.label.lowercased())."
             isLoading = false
             return
         }
 
         do {
-            digestText = try await aiService.generateDigest(
+            let result = try await services.aiService.generateDigest(
                 trips: filteredTrips,
-                period: selectedPeriod,
+                period: period,
                 apiKey: apiKey,
                 vehicleName: vehicleName,
                 countryCode: countryCode,
                 aiProvider: aiProvider
             )
+            guard !Task.isCancelled else { return }
+            digestText = result
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
+        guard !Task.isCancelled else { return }
         isLoading = false
     }
 

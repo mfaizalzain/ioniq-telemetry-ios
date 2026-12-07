@@ -1,6 +1,6 @@
-import CoreData
+import CorePersistence
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 /// Daily reminders: a preconditioning nudge at the driver's departure time and an
 /// off-peak charging nudge. Both are calendar triggers, re-armed idempotently on
@@ -12,16 +12,13 @@ enum ReminderScheduler {
         center.removePendingNotificationRequests(withIdentifiers: [departureId])
         guard enabled else { return }
 
-        let content = UNMutableNotificationContent()
-        content.title = "Departure time"
-        content.body = "Preconditioning before you leave cuts cold-start losses and gets you more range per kWh."
-        content.sound = .default
-
-        var components = DateComponents()
-        components.hour = hour
-        components.minute = minute
-        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
-        center.add(UNNotificationRequest(identifier: departureId, content: content, trigger: trigger))
+        scheduleDailyIfAuthorized(
+            identifier: departureId,
+            title: "Departure time",
+            body: "Preconditioning before you leave cuts cold-start losses and gets you more range per kWh.",
+            hour: hour,
+            minute: minute
+        )
     }
 
     /// Schedules the evening off-peak nudge only when the driver's usual charging
@@ -31,19 +28,54 @@ enum ReminderScheduler {
         center.removePendingNotificationRequests(withIdentifiers: [offPeakId])
         guard enabled, let hour = modalChargeHour, !(hour == 23 || (0...5).contains(hour)) else { return }
 
-        let content = UNMutableNotificationContent()
-        content.title = "Off-peak charging"
-        content.body = String(
+        let body = String(
             format: "You usually charge at %02d:00 — off-peak rates typically start at 23:00. Charging then could save real money.",
             hour
         )
-        content.sound = .default
+        scheduleDailyIfAuthorized(
+            identifier: offPeakId,
+            title: "Off-peak charging",
+            body: body,
+            hour: 19,
+            minute: 0
+        )
+    }
 
-        var components = DateComponents()
-        components.hour = 19
-        components.minute = 0
-        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
-        center.add(UNNotificationRequest(identifier: offPeakId, content: content, trigger: trigger))
+    private static func scheduleDailyIfAuthorized(
+        identifier: String,
+        title: String,
+        body: String,
+        hour: Int,
+        minute: Int
+    ) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            let granted: Bool
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                granted = true
+            case .notDetermined:
+                granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+            case .denied:
+                granted = false
+            @unknown default:
+                granted = false
+            }
+            guard granted else { return }
+
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+
+            var components = DateComponents()
+            components.hour = hour
+            components.minute = minute
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+            try? await center.add(request)
+        }
     }
 
     /// The most common hour (0-23) that charge sessions started, over the last 30.

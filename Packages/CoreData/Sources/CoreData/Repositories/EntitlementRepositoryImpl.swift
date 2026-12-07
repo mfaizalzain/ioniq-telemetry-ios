@@ -18,6 +18,8 @@ public final class EntitlementRepositoryImpl: EntitlementRepository, @unchecked 
 
     private let defaults = UserDefaults.standard
     private let isProKey = "entitlement_isPro"
+    private let tokenKey = "entitlement_token"
+    private let lock = NSLock()
     private let _isPro: CurrentValueSubject<Bool, Never>
     private var updateListener: Task<Void, Never>?
 
@@ -31,12 +33,14 @@ public final class EntitlementRepositoryImpl: EntitlementRepository, @unchecked 
             for await result in Transaction.updates {
                 guard let self else { return }
                 guard case .verified(let transaction) = result else { continue }
-                if transaction.productID == Self.productID {
-                    if transaction.revocationDate == nil {
-                        await self.setPro(true, token: String(transaction.id))
-                    } else {
-                        _ = await self.refreshEntitlements()
-                    }
+                guard transaction.productID == Self.productID else { continue }
+                let now = Date()
+                let active = transaction.revocationDate == nil &&
+                    (transaction.expirationDate == nil || transaction.expirationDate! > now)
+                if active {
+                    await self.setPro(true, token: String(transaction.id))
+                } else {
+                    _ = await self.refreshEntitlements()
                 }
                 await transaction.finish()
             }
@@ -46,28 +50,29 @@ public final class EntitlementRepositoryImpl: EntitlementRepository, @unchecked 
     deinit { updateListener?.cancel() }
 
     public func setPro(_ isPro: Bool, token: String?) async {
-        defaults.set(isPro, forKey: isProKey)
-        if let token {
-            defaults.set(token, forKey: "entitlement_token")
+        lock.withLock {
+            defaults.set(isPro, forKey: isProKey)
+            if let token {
+                defaults.set(token, forKey: tokenKey)
+            } else if !isPro {
+                defaults.removeObject(forKey: tokenKey)
+            }
+            _isPro.value = isPro
         }
-        _isPro.value = isPro
     }
 
     /// Recomputes Pro from what StoreKit currently considers active.
     ///
     /// `currentEntitlements` is served from the on-device transaction store, so this
-    /// is correct offline; unverified transactions are skipped rather than trusted.
-    /// If StoreKit has not populated the local transaction store yet, retain a known
-    /// Pro cache just like Android does after an inconclusive Play query. A temporary
-    /// StoreKit gap during an app update must not turn a paid user into a free user.
+    /// is correct offline; unverified transactions are skipped rather than trusted,
+    /// and a cached UserDefaults flag is never preserved when StoreKit confirms no
+    /// verified active entitlement exists.
     @discardableResult
     public func refreshEntitlements() async -> Bool {
         var entitled = false
-        var sawVerifiedTransaction = false
         let now = Date()
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result else { continue }
-            sawVerifiedTransaction = true
             let active = transaction.revocationDate == nil &&
                 (transaction.expirationDate == nil || transaction.expirationDate! > now)
             if transaction.productID == Self.productID, active {
@@ -75,18 +80,12 @@ public final class EntitlementRepositoryImpl: EntitlementRepository, @unchecked 
             }
         }
 
-        if !entitled, !sawVerifiedTransaction {
-            // `latest` can still expose a revoked/expired transaction even when
-            // currentEntitlements has removed it, allowing refunds to revoke a
-            // cached grant while a genuinely empty StoreKit store remains safe.
-            if let result = await Transaction.latest(for: Self.productID),
-               case .verified(let transaction) = result {
-                let active = transaction.revocationDate == nil &&
-                    (transaction.expirationDate == nil || transaction.expirationDate! > now)
-                entitled = active
-            } else if defaults.bool(forKey: isProKey) {
-                return true
-            }
+        if !entitled,
+           let result = await Transaction.latest(for: Self.productID),
+           case .verified(let transaction) = result {
+            let active = transaction.revocationDate == nil &&
+                (transaction.expirationDate == nil || transaction.expirationDate! > now)
+            entitled = active
         }
 
         await setPro(entitled, token: nil)

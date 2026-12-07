@@ -1,13 +1,13 @@
 import Combine
 import CoreBluetooth
 import os
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreOBD
 import CoreRouting
 import Foundation
 import SwiftData
-import BackgroundTasks
+@preconcurrency import BackgroundTasks
 import UserNotifications
 private let log = Logger(subsystem: "com.fmz.ioniqtelemetry", category: "appservices")
 
@@ -40,11 +40,18 @@ final class AppServices {
     let routing: RouteRepository
     let geocoding: GeocodingRepository
     let activePlan = ActivePlanHolderImpl()
+    let aiService = AiService()
 
     // MARK: - OBD
 
     let obdManager: ObdManager
-    let bleScanner = BleScanner()
+    @ObservationIgnored private var _bleScanner: BleScanner?
+    var bleScanner: BleScanner {
+        if let existing = _bleScanner { return existing }
+        let scanner = BleScanner()
+        _bleScanner = scanner
+        return scanner
+    }
 
     /// Owns the app's single `CBCentralManager` for the whole process, arm the
     /// unattended connect and receives the link iOS restores after it terminates
@@ -65,7 +72,7 @@ final class AppServices {
 
     private(set) var isInitialized = false
     private(set) var isPro = false
-    private(set) var userPreferences = UserPreferences()
+    private(set) var userPreferences: UserPreferences
 
     private var cancellables = Set<AnyCancellable>()
     private var loadedProfileId: String?
@@ -81,6 +88,7 @@ final class AppServices {
         let presence = BlePresenceHost()
         blePresence = presence
         preferences = PreferencesRepositoryImpl()
+        userPreferences = preferences.currentPreferences
         entitlement = EntitlementRepositoryImpl()
         telemetry = TelemetryRepositoryImpl()
         tripLog = TripLogRepository(
@@ -129,6 +137,10 @@ final class AppServices {
         blePresence.setStateHandler { state in
             log.info("[AutoConnect] central state \(String(describing: state))")
         }
+
+        // BGTaskScheduler requires registration to complete synchronously before
+        // application launch finishes.
+        registerAutoBackupTask()
     }
 
     // MARK: - Startup
@@ -166,7 +178,7 @@ final class AppServices {
         armAutoConnect()
 
         Self.migrateLegacyAutoBackups()
-        registerAutoBackupTask()
+        scheduleOrCancelAutoBackup()
     }
 
     /// Recheck StoreKit when the app returns to the foreground. This catches a
@@ -260,7 +272,7 @@ final class AppServices {
     /// Connects and remembers the adapter so the next launch reconnects on its own.
     @discardableResult
     func connect(to device: ObdDevice) async -> Result<Void, Error> {
-        bleScanner.stop()
+        _bleScanner?.stop()
         autoReconnectSuppressed = false
         // The link is being opened by hand, so a request the host is still holding
         // for the same or another adapter must not race this one.
@@ -390,23 +402,52 @@ final class AppServices {
 
     /// Identifier registered in Info.plist for the background backup task.
     private static let autoBackupTaskIdentifier = "com.fmz.IoniqTelemetry.autobackup"
+    private static var autoBackupTaskRegistered = false
 
-    /// Registers the BGTaskScheduler task handler and schedules the first run if
-    /// auto-backup is enabled. Called once during app launch.
-    private func registerAutoBackupTask() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.autoBackupTaskIdentifier, using: nil) { task in
-            Task {
-                await self.handleAutoBackupTask(task as! BGProcessingTask)
+    private final class TaskCompletionGuard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var completed = false
+
+        func complete(_ task: BGTask, success: Bool) {
+            lock.lock()
+            let shouldComplete = !completed
+            completed = true
+            lock.unlock()
+            if shouldComplete {
+                task.setTaskCompleted(success: success)
             }
         }
-        scheduleOrCancelAutoBackup()
     }
 
-    /// Schedules or cancels the background backup task based on current preferences.
-    /// Called whenever the user toggles auto-backup or changes the frequency, and
-    /// also after a background run completes so the next one is booked.
-    func scheduleOrCancelAutoBackup() {
-        guard userPreferences.autoBackupEnabled else {
+    /// Registers the BGTaskScheduler task handler synchronously during init.
+    /// Guarded against duplicate registration across tests or multiple instances.
+    private func registerAutoBackupTask() {
+        guard !Self.autoBackupTaskRegistered else { return }
+        Self.autoBackupTaskRegistered = true
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.autoBackupTaskIdentifier, using: nil) { [weak self] task in
+            guard let processingTask = task as? BGProcessingTask, let self else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            let completionGuard = TaskCompletionGuard()
+            let work = Task { @MainActor in
+                await self.handleAutoBackupTask(processingTask, completionGuard: completionGuard)
+            }
+            processingTask.expirationHandler = {
+                work.cancel()
+                completionGuard.complete(processingTask, success: false)
+            }
+        }
+    }
+
+    /// Schedules or cancels the background backup task based on explicit values
+    /// (when provided) or current preferences. Called whenever the user toggles
+    /// auto-backup or changes the frequency, and also after a background run
+    /// completes so the next one is booked.
+    func scheduleOrCancelAutoBackup(enabled: Bool? = nil, frequency: AutoBackupFrequency? = nil) {
+        let isEnabled = enabled ?? userPreferences.autoBackupEnabled
+        let freq = frequency ?? userPreferences.autoBackupFrequency
+        guard isEnabled else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.autoBackupTaskIdentifier)
             return
         }
@@ -414,9 +455,7 @@ final class AppServices {
         let request = BGProcessingTaskRequest(identifier: Self.autoBackupTaskIdentifier)
         request.requiresNetworkConnectivity = false
         request.requiresExternalPower = false
-        request.earliestBeginDate = Date().addingTimeInterval(
-            userPreferences.autoBackupFrequency.schedulingInterval
-        )
+        request.earliestBeginDate = Date().addingTimeInterval(freq.schedulingInterval)
 
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -427,25 +466,37 @@ final class AppServices {
 
     /// The actual background task body: export, record the timestamp, and
     /// re-schedule the next run.
-    private func handleAutoBackupTask(_ task: BGProcessingTask) async {
+    private func handleAutoBackupTask(_ task: BGProcessingTask, completionGuard: TaskCompletionGuard) async {
         // A background launch skips `initialize()`, so migrate here too.
         Self.migrateLegacyAutoBackups()
+        guard !Task.isCancelled else {
+            completionGuard.complete(task, success: false)
+            return
+        }
         let directory = Self.autoBackupDirectory()
+        let currentPrefs = preferences.currentPreferences
         do {
-            try backup.exportToPersistentFile(preferences: userPreferences, directory: directory)
+            _ = try backup.exportToPersistentFile(preferences: currentPrefs, directory: directory)
+            guard !Task.isCancelled else {
+                completionGuard.complete(task, success: false)
+                return
+            }
             await preferences.update { prefs in
                 var next = prefs
                 next.lastAutoBackupDate = Date()
                 return next
             }
-            task.setTaskCompleted(success: true)
+            completionGuard.complete(task, success: true)
         } catch {
             log.error("[AutoBackup] export failed: \(error.localizedDescription)")
-            task.setTaskCompleted(success: false)
+            completionGuard.complete(task, success: false)
         }
         // Schedule the next run regardless of success or failure — a transient
         // error (e.g. disk full) should not kill the schedule permanently.
-        scheduleOrCancelAutoBackup()
+        scheduleOrCancelAutoBackup(
+            enabled: currentPrefs.autoBackupEnabled,
+            frequency: currentPrefs.autoBackupFrequency
+        )
     }
 
     /// The directory where auto-backup files are stored (Application Support/autobackup/).

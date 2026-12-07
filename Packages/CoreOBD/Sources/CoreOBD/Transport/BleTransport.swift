@@ -79,7 +79,11 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
     private var stateContinuations: [UUID: AsyncStream<ObdConnectionState>.Continuation] = [:]
     private var responseBuffer = ""
     private var pendingSend: CheckedContinuation<String, any Error>?
+    private var pendingSendToken: UUID?
+    private var pendingSendTimeoutTask: Task<Void, Never>?
     private var pendingStage: CheckedContinuation<Void, any Error>?
+    private var pendingStageToken: UUID?
+    private var pendingStageTimeoutTask: Task<Void, Never>?
     private var targetIdentifier: UUID?
     /// The last adapter this transport connected to, so a standing reconnect can
     /// find it again without a scan.
@@ -184,7 +188,14 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
             guard writeCharacteristicSnapshot != nil, let notify = notifyCharacteristicSnapshot else {
                 throw BleError.noUsableCharacteristics
             }
-            target.setNotifyValue(true, for: notify)
+            if !notify.isNotifying {
+                try await withStageTimeout(
+                    Self.setupTimeout,
+                    timeoutError: BleError.connectFailed("Timed out enabling adapter notifications.")
+                ) {
+                    target.setNotifyValue(true, for: notify)
+                }
+            }
 
             setState(.connected)
         } catch {
@@ -268,17 +279,23 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
     /// Re-issues the untimed connect after a link came back unusable. Cheap, and
     /// it keeps the recovery path in iOS's hands rather than spinning here.
     private func rearmStandingReconnect() {
-        let target = lock.withLock { () -> CBPeripheral? in
-            guard standingReconnect else { return nil }
+        let (target, identifier) = lock.withLock { () -> (CBPeripheral?, UUID?) in
+            guard standingReconnect else { return (nil, nil) }
             writeCharacteristic = nil
             notifyCharacteristic = nil
             selectedServiceIsKnown = false
             pendingServiceCount = 0
-            return standingPeripheral
+            return (standingPeripheral, standingPeripheral?.identifier ?? lastIdentifier)
         }
-        guard let target else { return }
-        centralManager.cancelPeripheralConnection(target)
-        centralManager.connect(target, options: nil)
+        if let target {
+            centralManager.cancelPeripheralConnection(target)
+        }
+        if let host, let identifier {
+            host.forward(to: self)
+            host.arm(identifier: identifier)
+        } else if let target {
+            centralManager.connect(target, options: nil)
+        }
     }
 
     /// Drops a pending standing request. Called on explicit disconnect, and after
@@ -302,12 +319,19 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
         // being torn down on purpose.
         host?.stopForwarding()
         host?.disarm()
-        let (target, stage, send) = lock.withLock { () -> (CBPeripheral?, CheckedContinuation<Void, any Error>?, CheckedContinuation<String, any Error>?) in
+        let (target, stage, stageTimeout, send, sendTimeout) = lock.withLock {
+            () -> (CBPeripheral?, CheckedContinuation<Void, any Error>?, Task<Void, Never>?, CheckedContinuation<String, any Error>?, Task<Void, Never>?) in
             let p = peripheral
             let st = pendingStage
+            let stTask = pendingStageTimeoutTask
             let sd = pendingSend
+            let sdTask = pendingSendTimeoutTask
             pendingStage = nil
+            pendingStageToken = nil
+            pendingStageTimeoutTask = nil
             pendingSend = nil
+            pendingSendToken = nil
+            pendingSendTimeoutTask = nil
             peripheral = nil
             writeCharacteristic = nil
             notifyCharacteristic = nil
@@ -315,10 +339,14 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
             pendingServiceCount = 0
             targetIdentifier = nil
             responseBuffer = ""
-            return (p, st, sd)
+            return (p, st, stTask, sd, sdTask)
         }
 
-        centralManager.stopScan()
+        stageTimeout?.cancel()
+        sendTimeout?.cancel()
+        if centralManager.state == .poweredOn {
+            centralManager.stopScan()
+        }
         if let target {
             if let notify = target.services?.flatMap({ $0.characteristics ?? [] }).first(where: { $0.isNotifying }) {
                 target.setNotifyValue(false, for: notify)
@@ -339,20 +367,16 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
 
         let writeType: CBCharacteristicWriteType =
             characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
-        let chunkSize = target.maximumWriteValueLength(for: writeType)
+        let step = max(target.maximumWriteValueLength(for: writeType), 1)
         let payload = Data((command + "\r").utf8)
-
-        let timeoutTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(timeoutMs, 0)) * 1_000_000)
-            guard !Task.isCancelled else { return }
-            self?.takePendingSend()?.resume(throwing: BleError.sendTimeout)
-        }
-        defer { timeoutTask.cancel() }
+        let clampedTimeoutMs = max(timeoutMs, 0)
 
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, any Error>) in
+            let token = UUID()
             let alreadyPending = lock.withLock { () -> Bool in
                 guard pendingSend == nil else { return true }
                 pendingSend = cont
+                pendingSendToken = token
                 responseBuffer = ""
                 return false
             }
@@ -362,8 +386,23 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
                 return
             }
 
-            for offset in stride(from: 0, to: payload.count, by: max(chunkSize, 1)) {
-                let chunk = payload[offset ..< min(offset + chunkSize, payload.count)]
+            let timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(clampedTimeoutMs) * 1_000_000)
+                guard !Task.isCancelled else { return }
+                self?.takePendingSend(matching: token)?.resume(throwing: BleError.sendTimeout)
+            }
+            let installed = lock.withLock { () -> Bool in
+                guard pendingSendToken == token else { return false }
+                pendingSendTimeoutTask = timeoutTask
+                return true
+            }
+            if !installed {
+                timeoutTask.cancel()
+                return
+            }
+
+            for offset in stride(from: 0, to: payload.count, by: step) {
+                let chunk = payload[offset ..< min(offset + step, payload.count)]
                 target.writeValue(Data(chunk), for: characteristic, type: writeType)
             }
         }
@@ -395,7 +434,9 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
 
         lock.withLock { targetIdentifier = identifier }
         defer {
-            centralManager.stopScan()
+            if centralManager.state == .poweredOn {
+                centralManager.stopScan()
+            }
             lock.withLock { targetIdentifier = nil }
         }
 
@@ -418,33 +459,62 @@ public final class BleTransport: NSObject, ObdTransport, @unchecked Sendable {
         timeoutError: Error,
         _ action: @escaping () -> Void
     ) async throws {
-        let timeoutTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.takePendingStage()?.resume(throwing: timeoutError)
-        }
-        defer { timeoutTask.cancel() }
-
+        let clampedSeconds = max(seconds, 0)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-            lock.withLock { pendingStage = cont }
+            let token = UUID()
+            let previousTimeout = lock.withLock { () -> Task<Void, Never>? in
+                let oldTask = pendingStageTimeoutTask
+                pendingStage = cont
+                pendingStageToken = token
+                pendingStageTimeoutTask = nil
+                return oldTask
+            }
+            previousTimeout?.cancel()
+
+            let timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(clampedSeconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.takePendingStage(matching: token)?.resume(throwing: timeoutError)
+            }
+            let installed = lock.withLock { () -> Bool in
+                guard pendingStageToken == token else { return false }
+                pendingStageTimeoutTask = timeoutTask
+                return true
+            }
+            if !installed {
+                timeoutTask.cancel()
+                return
+            }
             action()
         }
     }
 
-    private func takePendingStage() -> CheckedContinuation<Void, any Error>? {
-        lock.withLock {
+    private func takePendingStage(matching token: UUID? = nil) -> CheckedContinuation<Void, any Error>? {
+        let (cont, timeoutTask) = lock.withLock { () -> (CheckedContinuation<Void, any Error>?, Task<Void, Never>?) in
+            if let token, pendingStageToken != token { return (nil, nil) }
             let c = pendingStage
+            let t = pendingStageTimeoutTask
             pendingStage = nil
-            return c
+            pendingStageToken = nil
+            pendingStageTimeoutTask = nil
+            return (c, t)
         }
+        timeoutTask?.cancel()
+        return cont
     }
 
-    private func takePendingSend() -> CheckedContinuation<String, any Error>? {
-        lock.withLock {
+    private func takePendingSend(matching token: UUID? = nil) -> CheckedContinuation<String, any Error>? {
+        let (cont, timeoutTask) = lock.withLock { () -> (CheckedContinuation<String, any Error>?, Task<Void, Never>?) in
+            if let token, pendingSendToken != token { return (nil, nil) }
             let c = pendingSend
+            let t = pendingSendTimeoutTask
             pendingSend = nil
-            return c
+            pendingSendToken = nil
+            pendingSendTimeoutTask = nil
+            return (c, t)
         }
+        timeoutTask?.cancel()
+        return cont
     }
 
     private func setState(_ newState: ObdConnectionState) {
@@ -486,10 +556,15 @@ extension BleTransport: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        peripheral.delegate = self
+        let standing = lock.withLock { () -> Bool in
+            self.peripheral = peripheral
+            return standingReconnect
+        }
         // A standing reconnect has no `connect(device:)` call waiting on it — the
         // link came back on iOS's schedule, possibly while the app was suspended,
         // so discovery has to be driven from here.
-        guard lock.withLock({ standingReconnect }) else {
+        guard standing else {
             takePendingStage()?.resume()
             return
         }
@@ -513,21 +588,31 @@ extension BleTransport: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
-        let standing = lock.withLock { () -> Bool in
-            self.peripheral = nil
+        enum DisconnectAction { case ignore, standing, dropped }
+        let action = lock.withLock { () -> DisconnectAction in
+            let matchesActive = self.peripheral?.identifier == peripheral.identifier
+            let matchesStanding = self.standingPeripheral?.identifier == peripheral.identifier
+            guard matchesActive || matchesStanding else { return .ignore }
+
             writeCharacteristic = nil
             notifyCharacteristic = nil
             selectedServiceIsKnown = false
             pendingServiceCount = 0
             responseBuffer = ""
-            return standingReconnect
+            if standingReconnect {
+                return .standing
+            }
+            self.peripheral = nil
+            return .dropped
         }
+        guard action != .ignore else { return }
+
         takePendingStage()?.resume(throwing: BleError.disconnected)
         takePendingSend()?.resume(throwing: BleError.disconnected)
         // Mid-rearm: the state is already `.connecting` and the request is still
         // outstanding, so reporting a drop here would have ObdManager tear down a
         // recovery that is working.
-        guard !standing else { return }
+        guard action == .dropped else { return }
         setState(error == nil ? .disconnected : .error)
     }
 }
@@ -575,32 +660,70 @@ extension BleTransport: CBPeripheralDelegate {
         var standing = false
         var notifyTarget: CBCharacteristic?
 
-        let stage = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+        let (stage, stageTimeout) = lock.withLock { () -> (CheckedContinuation<Void, any Error>?, Task<Void, Never>?) in
             if let write, let notify, writeCharacteristic == nil || (isKnown && !selectedServiceIsKnown) {
                 writeCharacteristic = write
                 notifyCharacteristic = notify
                 selectedServiceIsKnown = isKnown
             }
             pendingServiceCount = max(pendingServiceCount - 1, 0)
-            guard pendingServiceCount == 0 else { return nil }
+            guard pendingServiceCount == 0 else { return (nil, nil) }
 
             standing = standingReconnect
             outcome = writeCharacteristic == nil ? .noneUsable : .ready
             notifyTarget = notifyCharacteristic
-            guard let c = pendingStage else { return nil }
+            guard let c = pendingStage else { return (nil, nil) }
+            let t = pendingStageTimeoutTask
             pendingStage = nil
-            return c
+            pendingStageToken = nil
+            pendingStageTimeoutTask = nil
+            return (c, t)
         }
+        stageTimeout?.cancel()
 
         // Standing reconnects finish the handshake here: there is no `connect`
-        // call to hand the result back to, so the transport declares itself
-        // connected and lets `ObdManager` redo the ELM327 init off the state.
+        // call to hand the result back to, so enable notifications and wait for
+        // `didUpdateNotificationStateFor` before emitting `.connected`.
         if standing {
             guard outcome == .ready, let notifyTarget else {
                 rearmStandingReconnect()
                 return
             }
-            peripheral.setNotifyValue(true, for: notifyTarget)
+            if notifyTarget.isNotifying {
+                lock.withLock {
+                    standingReconnect = false
+                    standingPeripheral = nil
+                }
+                setState(.connected)
+            } else {
+                peripheral.setNotifyValue(true, for: notifyTarget)
+            }
+            return
+        }
+
+        switch outcome {
+        case .pending: break
+        case .ready: stage?.resume()
+        case .noneUsable: stage?.resume(throwing: BleError.noUsableCharacteristics)
+        }
+    }
+
+    public func peripheral(
+        _ peripheral: CBPeripheral,
+        didUpdateNotificationStateFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        let (matches, isStanding) = lock.withLock { () -> (Bool, Bool) in
+            guard characteristic.uuid == notifyCharacteristic?.uuid else { return (false, false) }
+            return (true, standingReconnect)
+        }
+        guard matches else { return }
+
+        if isStanding {
+            guard error == nil, characteristic.isNotifying else {
+                rearmStandingReconnect()
+                return
+            }
             lock.withLock {
                 standingReconnect = false
                 standingPeripheral = nil
@@ -609,10 +732,12 @@ extension BleTransport: CBPeripheralDelegate {
             return
         }
 
-        switch outcome {
-        case .pending: break
-        case .ready: stage?.resume()
-        case .noneUsable: stage?.resume(throwing: BleError.noUsableCharacteristics)
+        if let error {
+            takePendingStage()?.resume(throwing: BleError.connectFailed(error.localizedDescription))
+        } else if !characteristic.isNotifying {
+            takePendingStage()?.resume(throwing: BleError.noUsableCharacteristics)
+        } else {
+            takePendingStage()?.resume()
         }
     }
 

@@ -11,10 +11,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ENTITLEMENTS="IoniqTelemetry/Resources/IoniqTelemetry.entitlements"
+CONFIG="Debug"
 if [[ "${1:-}" == "--carplay" ]]; then
-  ENTITLEMENTS="IoniqTelemetry/Resources/IoniqTelemetry-CarPlay.entitlements"
-  echo "==> Including CarPlay entitlement"
+  CONFIG="Debug-CarPlay"
+  echo "==> Including CarPlay entitlement (configuration: Debug-CarPlay)"
 fi
 
 DEVICE_ID=$(xcrun devicectl list devices 2>/dev/null \
@@ -28,17 +28,22 @@ echo "==> Device $DEVICE_ID"
 
 xcodegen generate
 
-xcodebuild \
+BUILD_LOG=$(mktemp)
+trap 'rm -f "$BUILD_LOG"' EXIT
+if ! xcodebuild \
   -project IoniqTelemetry.xcodeproj \
   -scheme IoniqTelemetry \
-  -configuration Debug \
+  -configuration "$CONFIG" \
   -destination "id=$DEVICE_ID" \
   -derivedDataPath build/device \
   -allowProvisioningUpdates \
-  CODE_SIGN_ENTITLEMENTS="$ENTITLEMENTS" \
-  build | grep -E 'error:|BUILD' || true
+  build >"$BUILD_LOG" 2>&1; then
+  grep -E 'error:|BUILD' "$BUILD_LOG" || tail -30 "$BUILD_LOG"
+  exit 1
+fi
+grep -E 'BUILD' "$BUILD_LOG" || true
 
-APP="build/device/Build/Products/Debug-iphoneos/IoniqTelemetry.app"
+APP="build/device/Build/Products/${CONFIG}-iphoneos/IoniqTelemetry.app"
 [[ -d "$APP" ]] || { echo "Build produced no app bundle." >&2; exit 1; }
 
 echo "==> Installing"

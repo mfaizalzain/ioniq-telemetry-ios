@@ -31,8 +31,9 @@ public final class ObdSessionRecorder: @unchecked Sendable {
         // FileHandle opens at offset 0 (the header was just written), so seek to the
         // end once; the retained handle then appends naturally.
         let handle = try? FileHandle(forWritingTo: f)
-        try? handle?.seekToEndOfFile()
+        _ = try? handle?.seekToEnd()
         fileLock.withLock {
+            try? _handle?.close()
             _file = f
             _handle = handle
         }
@@ -57,11 +58,13 @@ public final class ObdSessionRecorder: @unchecked Sendable {
     }
 
     public func record(command: String, rawResponse: String) {
-        guard let handle = fileLock.withLock({ _handle }) else { return }
         let line = ">\(command)\n\(rawResponse.trimmingCharacters(in: .whitespacesAndNewlines))\n"
         guard let data = line.data(using: .utf8) else { return }
-        // The handle is positioned at EOF when opened and advanced by each write.
-        try? handle.write(contentsOf: data)
+        fileLock.withLock {
+            guard let handle = _handle else { return }
+            // The handle is positioned at EOF when opened and advanced by each write.
+            try? handle.write(contentsOf: data)
+        }
     }
 
     @discardableResult

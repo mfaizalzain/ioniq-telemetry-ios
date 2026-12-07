@@ -1,4 +1,4 @@
-import CoreData
+import CorePersistence
 import CoreDomain
 import Charts
 import SwiftUI
@@ -16,8 +16,6 @@ struct BatteryHealthReportView: View {
     @State private var errorMessage: String?
     @State private var trend: [(date: Date, peakKw: Float)] = []
 
-    private let aiService = AiService()
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
                 // Header — tap to expand/collapse
@@ -25,8 +23,8 @@ struct BatteryHealthReportView: View {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         expanded.toggle()
                     }
-                    // Auto-fetch on first expand
-                    if expanded && report == nil && errorMessage == nil && canUseAi {
+                    // Auto-fetch on first expand (and retry on re-expand after an error)
+                    if expanded && report == nil && !isLoading && canUseAi {
                         Task { await generateReport() }
                     }
                     if expanded && trend.isEmpty {
@@ -121,9 +119,17 @@ struct BatteryHealthReportView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.appAmber)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.appAmber)
+                            Button("Retry") {
+                                Task { await generateReport() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .tint(Color.appAccent)
+                        }
                     } else if let report {
                         Text(report)
                             .font(.ioniqBody)
@@ -170,24 +176,24 @@ struct BatteryHealthReportView: View {
             // Collect charge speed history from sessions
             let sessions = try services.tripLog.chargeSessions()
             let chargeSpeeds: [(Date, Double)] = sessions.compactMap { s in
-                guard let endSoc = s.endSoc, endSoc > s.startSoc, s.endTime != nil,
+                guard let endSoc = s.endSoc, endSoc > s.startSoc, let endTime = s.endTime,
                       s.energyAddedKwh > 0 else { return nil }
                 let socRange = endSoc - s.startSoc
-                let duration = s.endTime!.timeIntervalSince(s.startTime) / 60.0
+                let duration = endTime.timeIntervalSince(s.startTime) / 60.0
                 guard socRange > 0, duration > 0 else { return nil }
                 let speedPerPercent = duration / Double(socRange)
                 let estimated70 = speedPerPercent * 70
                 return (s.startTime, estimated70)
             }
 
-            // Voltage delta history (from current telemetry as single datapoint)
-            let voltageDeltas: [Double] = viewModel.telemetry.cellVoltDelta.map { [Double($0)] } ?? []
+            // Voltage delta history in mV (cellVoltDelta is stored in Volts)
+            let voltageDeltas: [Double] = viewModel.telemetry.cellVoltDelta.map { [Double($0) * 1000.0] } ?? []
             // SOH history (from current telemetry)
             let sohHistory: [(Date, Double)] = viewModel.telemetry.soh.map {
                 [(Date(), Double($0))]
             } ?? []
 
-            report = try await aiService.generateBatteryReport(
+            report = try await services.aiService.generateBatteryReport(
                 sohHistory: sohHistory,
                 voltageDeltas: voltageDeltas,
                 chargeSpeeds: chargeSpeeds,

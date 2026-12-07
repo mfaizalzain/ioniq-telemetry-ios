@@ -11,14 +11,18 @@ concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build & Test (simulator)
     runs-on: macos-15
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Show Xcode version
         # Do NOT xcode-select a specific version: the runner image's simulator
@@ -32,12 +36,15 @@ jobs:
       - name: Prepare workspace (Secrets.xcconfig + missing test dir)
         # Secrets.xcconfig is gitignored; XcodeGen validates its existence at
         # generate time, so it must exist BEFORE xcodegen runs.
-        # IoniqTelemetryTests/ is referenced by project.yml but not committed;
-        # create it so generation validates (target stays empty until pushed).
+        env:
+          OPEN_CHARGE_MAP_API_KEY: ${{ secrets.OPEN_CHARGE_MAP_API_KEY }}
         run: |
+          set -euo pipefail
           cp Secrets.xcconfig.example Secrets.xcconfig
-          if [ -n "${{ secrets.OPEN_CHARGE_MAP_API_KEY }}" ]; then
-            echo "OPEN_CHARGE_MAP_API_KEY=${{ secrets.OPEN_CHARGE_MAP_API_KEY }}" >> Secrets.xcconfig
+          if [ -n "${OPEN_CHARGE_MAP_API_KEY:-}" ]; then
+            grep -v '^OPEN_CHARGE_MAP_API_KEY=' Secrets.xcconfig > Secrets.xcconfig.tmp || true
+            mv Secrets.xcconfig.tmp Secrets.xcconfig
+            printf 'OPEN_CHARGE_MAP_API_KEY=%s\n' "$OPEN_CHARGE_MAP_API_KEY" >> Secrets.xcconfig
           fi
           # Show the file was created without leaking key values.
           sed 's/=.*/=<redacted>/' Secrets.xcconfig
@@ -47,10 +54,12 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
-      - name: Run package tests (CoreOBD, CoreDomain)
+      - name: Run package tests (CoreOBD, CoreDomain, CoreRouting, CorePersistence)
         run: |
           swift test --package-path Packages/CoreOBD
           swift test --package-path Packages/CoreDomain
+          swift test --package-path Packages/CoreRouting
+          swift test --package-path Packages/CoreData
 
       - name: Build app (simulator, no signing)
         run: |

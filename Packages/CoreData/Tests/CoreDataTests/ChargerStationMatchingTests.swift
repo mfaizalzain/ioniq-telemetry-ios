@@ -1,7 +1,7 @@
 import CoreDomain
 import Foundation
 import Testing
-@testable import CoreData
+@testable import CorePersistence
 
 @Suite("ChargerStationMatching")
 struct ChargerStationMatchingTests {
@@ -103,5 +103,22 @@ struct ChargerStationMatchingTests {
         let hit = ChargerStationMatching.match(charger, stations: stations)
         #expect(hit?.availableCount == 0)
         #expect(hit?.totalCount == 2)
+    }
+
+    @Test("google places charger with no exact placeId match returns nil instead of stealing nearby station")
+    func placesChargerDoesNotFallbackToProximity() {
+        let stations = [
+            station(
+                name: "Different Station Next Door",
+                lat: 3.0,
+                lon: 101.0,
+                available: 3,
+                total: 4,
+                placeId: "places/ChIJother"
+            )
+        ]
+        let placesCharger = charger(id: "gp-places/ChIJmissing", name: "My Places Charger", lat: 3.0, lon: 101.0)
+
+        #expect(ChargerStationMatching.match(placesCharger, stations: stations) == nil)
     }
 }

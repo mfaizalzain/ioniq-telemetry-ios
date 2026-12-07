@@ -26,6 +26,8 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
     }
 
     private let defaults = UserDefaults.standard
+    private let lock = NSLock()
+    private var unreadableSecretKeys: Set<String>
     private let _preferences: CurrentValueSubject<UserPreferences, Never>
 
     public var preferences: AnyPublisher<UserPreferences, Never> {
@@ -37,7 +39,9 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
 
     public init() {
         Self.migrateSecretsToKeychain(from: defaults)
-        _preferences = CurrentValueSubject(Self.load(from: defaults))
+        let (loaded, unreadable) = Self.load(from: defaults)
+        unreadableSecretKeys = unreadable
+        _preferences = CurrentValueSubject(loaded)
     }
 
     /// Moves any key still sitting in the plist into the Keychain, once, then
@@ -47,24 +51,52 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
         for account in SecretKey.all {
             guard let legacy = defaults.string(forKey: account), !legacy.isEmpty else { continue }
             // Don't clobber a Keychain value that is already there — if both exist,
-            // the Keychain one is the newer write.
-            if KeychainStore.read(account) == nil {
-                KeychainStore.write(legacy, account: account)
+            // the Keychain one is the newer write. If Keychain is locked or the write
+            // fails, keep the legacy UserDefaults copy so migration can retry later.
+            switch KeychainStore.readResult(account) {
+            case .success(.some):
+                defaults.removeObject(forKey: account)
+            case .success(.none):
+                switch KeychainStore.write(legacy, account: account) {
+                case .success:
+                    defaults.removeObject(forKey: account)
+                case .failure(let error):
+                    log.error("[PreferencesRepository] failed to migrate key '\(account)': \(error)")
+                }
+            case .failure(let error):
+                log.error("[PreferencesRepository] Keychain unavailable during migration of '\(account)': \(error)")
             }
-            defaults.removeObject(forKey: account)
         }
     }
 
     public func update(_ transform: @Sendable (UserPreferences) -> UserPreferences) async {
-        let newValue = transform(_preferences.value)
-        _preferences.value = newValue
-        Self.save(newValue, to: defaults)
+        lock.withLock {
+            let previous = _preferences.value
+            let newValue = transform(previous)
+            _preferences.value = newValue
+            save(newValue, previous: previous, to: defaults)
+        }
     }
 
     // MARK: - Persistence
 
-    private static func load(from defaults: UserDefaults) -> UserPreferences {
+    private static func readSecret(
+        _ account: String,
+        unreadable: inout Set<String>
+    ) -> String? {
+        switch KeychainStore.readResult(account) {
+        case .success(let value):
+            return value
+        case .failure(let error):
+            log.error("[PreferencesRepository] failed to read key '\(account)': \(error)")
+            unreadable.insert(account)
+            return nil
+        }
+    }
+
+    private static func load(from defaults: UserDefaults) -> (UserPreferences, Set<String>) {
         var prefs = UserPreferences()
+        var unreadable = Set<String>()
 
         if let raw = defaults.string(forKey: "unitSystem"),
            let val = UnitSystem(rawValue: raw) { prefs.unitSystem = val }
@@ -102,15 +134,15 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
         prefs.dynamicColor = defaults.bool(forKey: "dynamicColor", default: true)
         prefs.estimatedSohPercent = defaults.floatOrNil(forKey: "estimatedSohPercent")
         prefs.estimatedSohTimestamp = Int64(defaults.integer(forKey: "estimatedSohTimestamp"))
-        prefs.googleMapsApiKey = KeychainStore.read(SecretKey.googleMaps)
-        prefs.orsApiKey = KeychainStore.read(SecretKey.ors)
-        prefs.openChargeMapApiKey = KeychainStore.read(SecretKey.openChargeMap)
+        prefs.googleMapsApiKey = readSecret(SecretKey.googleMaps, unreadable: &unreadable)
+        prefs.orsApiKey = readSecret(SecretKey.ors, unreadable: &unreadable)
+        prefs.openChargeMapApiKey = readSecret(SecretKey.openChargeMap, unreadable: &unreadable)
 
         if let raw = defaults.string(forKey: "routingProvider"),
            let val = RoutingProvider(rawValue: raw) { prefs.routingProvider = val }
 
-        prefs.geminiApiKey = KeychainStore.read(SecretKey.gemini)
-        prefs.deepseekApiKey = KeychainStore.read(SecretKey.deepseek)
+        prefs.geminiApiKey = readSecret(SecretKey.gemini, unreadable: &unreadable)
+        prefs.deepseekApiKey = readSecret(SecretKey.deepseek, unreadable: &unreadable)
         if let raw = defaults.string(forKey: "aiProvider"),
            let val = AiProvider(rawValue: raw) { prefs.aiProvider = val }
         prefs.aiFeaturesEnabled = defaults.bool(forKey: "aiFeaturesEnabled", default: true)
@@ -128,17 +160,16 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
             prefs.lastAutoBackupDate = Date(timeIntervalSince1970: interval)
         }
         prefs.departureReminderEnabled = defaults.bool(forKey: "departureReminderEnabled", default: false)
-        // UserDefaults has no "default" parameter for integers — 0 means unset,
-        // and 0:00 is the natural minute default but not the hour default.
-        let hour = defaults.integer(forKey: "departureReminderHour")
-        prefs.departureReminderHour = hour != 0 ? hour : 7
+        prefs.departureReminderHour = defaults.hasValue(forKey: "departureReminderHour")
+            ? defaults.integer(forKey: "departureReminderHour")
+            : 7
         prefs.departureReminderMinute = defaults.integer(forKey: "departureReminderMinute")
         prefs.offPeakReminderEnabled = defaults.bool(forKey: "offPeakReminderEnabled", default: false)
 
-        return prefs
+        return (prefs, unreadable)
     }
 
-    private static func save(_ prefs: UserPreferences, to defaults: UserDefaults) {
+    private func save(_ prefs: UserPreferences, previous: UserPreferences, to defaults: UserDefaults) {
         defaults.set(prefs.unitSystem.rawValue, forKey: "unitSystem")
         defaults.set(prefs.connectorTypes.map(\.rawValue), forKey: "connectorTypes")
         defaults.set(prefs.reserveSocPercent, forKey: "reserveSocPercent")
@@ -149,7 +180,7 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
         defaults.set(prefs.calibration.auxScale, forKey: "calibrationAuxScale")
         defaults.set(prefs.calibration.fittedSampleKm, forKey: "calibrationFittedKm")
         defaults.set(prefs.activeProfileId, forKey: "activeProfileId")
-        setFloatOrNil(prefs.customUsableBatteryKwh, forKey: "customUsableBatteryKwh", in: defaults)
+        Self.setFloatOrNil(prefs.customUsableBatteryKwh, forKey: "customUsableBatteryKwh", in: defaults)
         defaults.set(prefs.customVehicleName, forKey: "customVehicleName")
         defaults.set(prefs.priceWeight, forKey: "priceWeight")
         defaults.set(prefs.lastObdDeviceAddress, forKey: "lastObdDeviceAddress")
@@ -163,23 +194,29 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
         }
         defaults.set(prefs.themeMode.rawValue, forKey: "themeMode")
         defaults.set(prefs.dynamicColor, forKey: "dynamicColor")
-        setFloatOrNil(prefs.estimatedSohPercent, forKey: "estimatedSohPercent", in: defaults)
+        Self.setFloatOrNil(prefs.estimatedSohPercent, forKey: "estimatedSohPercent", in: defaults)
         defaults.set(Int(prefs.estimatedSohTimestamp), forKey: "estimatedSohTimestamp")
-        // A failed Keychain write means the key will be missing next launch. Fail
-        // loud enough to be noticed rather than silently dropping it.
-        let keyWrites: [(String, Result<Void, KeychainError>)] = [
-            (SecretKey.googleMaps, KeychainStore.write(prefs.googleMapsApiKey, account: SecretKey.googleMaps)),
-            (SecretKey.ors, KeychainStore.write(prefs.orsApiKey, account: SecretKey.ors)),
-            (SecretKey.openChargeMap, KeychainStore.write(prefs.openChargeMapApiKey, account: SecretKey.openChargeMap)),
-        ]
         defaults.set(prefs.routingProvider.rawValue, forKey: "routingProvider")
-        let aiWrites: [(String, Result<Void, KeychainError>)] = [
-            (SecretKey.gemini, KeychainStore.write(prefs.geminiApiKey, account: SecretKey.gemini)),
-            (SecretKey.deepseek, KeychainStore.write(prefs.deepseekApiKey, account: SecretKey.deepseek)),
-        ]
         defaults.set(prefs.aiProvider.rawValue, forKey: "aiProvider")
-        for (account, result) in keyWrites + aiWrites {
-            if case .failure(let error) = result {
+
+        // Only persist Keychain entries whose value actually changed, and never
+        // delete an entry whose initial read failed due to a locked Keychain.
+        let secretChanges: [(String, String?, String?)] = [
+            (SecretKey.googleMaps, previous.googleMapsApiKey, prefs.googleMapsApiKey),
+            (SecretKey.ors, previous.orsApiKey, prefs.orsApiKey),
+            (SecretKey.openChargeMap, previous.openChargeMapApiKey, prefs.openChargeMapApiKey),
+            (SecretKey.gemini, previous.geminiApiKey, prefs.geminiApiKey),
+            (SecretKey.deepseek, previous.deepseekApiKey, prefs.deepseekApiKey),
+        ]
+        for (account, oldValue, newValue) in secretChanges {
+            guard oldValue != newValue else { continue }
+            if unreadableSecretKeys.contains(account), (newValue ?? "").isEmpty {
+                continue
+            }
+            switch KeychainStore.write(newValue, account: account) {
+            case .success:
+                unreadableSecretKeys.remove(account)
+            case .failure(let error):
                 log.error("[PreferencesRepository] failed to persist key '\(account)': \(error)")
             }
         }

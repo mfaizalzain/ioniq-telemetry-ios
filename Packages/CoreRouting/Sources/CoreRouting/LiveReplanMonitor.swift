@@ -95,16 +95,17 @@ public final class LiveReplanMonitor {
         }
         lastTimestamp = telemetry.timestamp
 
-        // Too early to judge: SOC resolution makes short-distance drift meaningless.
-        guard travelledKm >= minDistanceKm else { return nil }
+        // SOC resolution makes short-distance consumption drift meaningless, so gate
+        // only predictedSoc on minDistanceKm — off-route detection stays active from km 0.
+        let effectivePredictedSoc: Float? = travelledKm >= minDistanceKm ? predictedSoc : nil
 
         guard replanner.shouldReplan(
-            predictedSoc: predictedSoc,
+            predictedSoc: effectivePredictedSoc,
             actualSoc: soc,
             offRouteKm: offRouteKm
         ) else { return nil }
 
-        return advice(actualSoc: soc, predictedSoc: predictedSoc, offRouteKm: offRouteKm)
+        return advice(actualSoc: soc, predictedSoc: effectivePredictedSoc, offRouteKm: offRouteKm)
     }
 
     public func reset() {

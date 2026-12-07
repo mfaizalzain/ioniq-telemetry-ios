@@ -9,6 +9,7 @@ public final class Replanner: @unchecked Sendable {
     private let debounceMs: Int64
     private let clock: @Sendable () -> Int64
 
+    private let lock = NSLock()
     private var lastReplanAt: Int64 = Int64.min / 2  // first trigger is never debounced
 
     public init(
@@ -36,9 +37,11 @@ public final class Replanner: @unchecked Sendable {
         }()
         if !socDeviates && !offRoute { return false }
 
-        let now = clock()
-        if now - lastReplanAt < debounceMs { return false }
-        lastReplanAt = now
-        return true
+        return lock.withLock {
+            let now = clock()
+            if now - lastReplanAt < debounceMs { return false }
+            lastReplanAt = now
+            return true
+        }
     }
 }

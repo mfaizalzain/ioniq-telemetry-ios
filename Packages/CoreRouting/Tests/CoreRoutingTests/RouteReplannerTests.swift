@@ -96,7 +96,7 @@ struct RouteReplannerTests {
     /// reachable — the correct reroute is a stop-free plan, not nil. (Nil is the
     /// "nothing ahead is reachable" case, covered by the nearly-flat test below.)
     @Test("falls back to a stop-free run when the only candidate is occupied")
-    func noAlternativeAvailable() {
+    func noAlternativeAvailable() throws {
         let busy = charger("busy", lat: 0.5)
         let result = RouteReplanner().reroute(
             currentPosition: LatLon(lat: 0.1, lon: 0),
@@ -109,9 +109,9 @@ struct RouteReplannerTests {
         )
         // Remaining polyline is ~100 km and the pack covers it, so the reroute
         // succeeds with no charging stop instead of failing outright.
-        let rerouted = try? #require(result, "a stop-free reroute is still a route")
-        #expect(rerouted?.plan.stops.isEmpty == true)
-        #expect(rerouted?.remainingRoute.first?.lat == 0.1)
+        let rerouted = try #require(result, "a stop-free reroute is still a route")
+        #expect(rerouted.plan.stops.isEmpty)
+        #expect(rerouted.remainingRoute.first?.lat == 0.1)
     }
 
     /// Mid charge, no candidates at all, and the destination out of reach on the

@@ -20,6 +20,15 @@ struct ChargeCurveRegressionTests {
         #expect(curve.powerAtSoc(socPercent: 0) > 0)
         #expect(curve.energyAddedKwh(fromSocPercent: 50, toSocPercent: 80, usableKwh: 77.4) > 0)
     }
+
+    @Test("out-of-range SOC inputs are clamped to 0...100")
+    func clampsSocBounds() {
+        let curve = ChargeCurve(stationLimitKw: 200)
+        #expect(curve.chargeMinutes(fromSocPercent: -20, toSocPercent: 120, usableKwh: 77.4)
+                == curve.chargeMinutes(fromSocPercent: 0, toSocPercent: 100, usableKwh: 77.4))
+        #expect(curve.energyAddedKwh(fromSocPercent: -20, toSocPercent: 120, usableKwh: 77.4)
+                == curve.energyAddedKwh(fromSocPercent: 0, toSocPercent: 100, usableKwh: 77.4))
+    }
 }
 
 struct CalibrationUpdaterRegressionTests {
@@ -56,5 +65,35 @@ struct CalibrationUpdaterRegressionTests {
         )
         #expect(result.fittedSampleKm == 50)
         #expect(result.crrScale > 1.0 || result.cdaScale > 1.0)
+    }
+
+    @Test("repeated segments converge closed-loop instead of ratcheting to the 1.3 clamp")
+    func closedLoopConverges() {
+        let seedModel = ConsumptionModel()
+        let seedEnergy = seedModel.segmentEnergyKwh(
+            distanceKm: 50, speedKph: 100, elevationGainM: 0, ambientC: 20
+        )
+        // Car uses 10% more energy than seed at 100 km/h.
+        let targetEnergy = seedEnergy * 1.10
+
+        let updater = CalibrationUpdater()
+        for _ in 0..<100 {
+            updater.update(
+                distanceKm: 50, speedKph: 100, elevationGainM: 0,
+                ambientC: 20, actualEnergyKwh: targetEnergy
+            )
+        }
+
+        let fitted = updater.current
+        #expect(fitted.isApplicable)
+        // Must not slam into the 1.30 upper clamp.
+        #expect(fitted.cdaScale < 1.25)
+        #expect(fitted.crrScale < 1.25)
+
+        let calibratedModel = ConsumptionModel(calibration: fitted)
+        let predicted = calibratedModel.segmentEnergyKwh(
+            distanceKm: 50, speedKph: 100, elevationGainM: 0, ambientC: 20
+        )
+        #expect(abs(predicted - targetEnergy) / targetEnergy < 0.02)
     }
 }

@@ -98,10 +98,13 @@ public final class OccupancyRepository: Sendable {
         radiusM: Double,
         apiKey: String
     ) async throws -> OccupancySnapshot {
+        let clampedRadius = min(max(radiusM, 1.0), 50_000.0)
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
         var request = URLRequest(url: Self.endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
+        request.setValue(trimmedKey, forHTTPHeaderField: "X-Goog-Api-Key")
         // Field mask is mandatory and is what the call is billed on — request only
         // the availability fields, not full place details.
         request.setValue(
@@ -113,7 +116,7 @@ public final class OccupancyRepository: Sendable {
             maxResultCount: 20,
             locationRestriction: .init(circle: .init(
                 center: .init(latitude: center.lat, longitude: center.lon),
-                radius: radiusM
+                radius: clampedRadius
             ))
         ))
 

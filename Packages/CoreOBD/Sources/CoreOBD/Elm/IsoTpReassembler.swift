@@ -42,6 +42,7 @@ public enum IsoTpReassembler {
               firstBytes.count >= 2 else { return nil }
 
         let totalLength = ((Int(firstBytes[0]) & 0x0F) << 8) | Int(firstBytes[1])
+        guard totalLength > 0 else { return nil }
         var out = [UInt8]()
         out.append(contentsOf: firstBytes.dropFirst(2))
 

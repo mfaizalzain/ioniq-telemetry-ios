@@ -1,4 +1,4 @@
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreUI
 import SwiftUI
@@ -32,6 +32,7 @@ struct DataSection: View {
     @State private var pendingAction: PendingAction?
     @State private var exportedFile: ExportedFile?
     @State private var restoreCandidate: RestoreCandidate?
+    @State private var isRestoring = false
 
     var body: some View {
         Section {
@@ -101,7 +102,7 @@ struct DataSection: View {
         } header: {
             Text("Data")
         } footer: {
-            Text("A backup holds trips, charge sessions, saved routes and settings. Your API keys are in the file, so keep it somewhere private.\n\nBackups are saved inside the app and are also reachable from Files. The newest 5 are kept.")
+            Text("A backup holds trips, charge sessions, saved routes and settings. Your API keys are in the file, so keep it somewhere private.\n\nBackups are stored privately inside the app (use Share in Backups to export a copy). The newest 5 are kept.")
         }
         .task {
             backupCount = viewModel.listAutoBackups().count
@@ -124,12 +125,13 @@ struct DataSection: View {
         // One confirmation for both paths — a restore replaces settings either way.
         .alert("Restore this backup?", isPresented: Binding(
             get: { restoreCandidate != nil },
-            set: { if !$0 { restoreCandidate = nil } }
+            set: { if !$0 && !isRestoring { cancelRestore() } }
         ), presenting: restoreCandidate) { candidate in
             Button("Restore") {
+                isRestoring = true
                 Task { await restore(candidate) }
             }
-            Button("Cancel", role: .cancel) { restoreCandidate = nil }
+            Button("Cancel", role: .cancel) { cancelRestore() }
         } message: { _ in
             Text("Trips and saved items with the same id are overwritten, anything else is kept, and your settings are replaced. Pro status is unaffected.")
         }
@@ -186,11 +188,19 @@ struct DataSection: View {
         }
     }
 
+    private func cancelRestore() {
+        if let candidate = restoreCandidate, candidate.isTemporary {
+            try? FileManager.default.removeItem(at: candidate.url)
+        }
+        restoreCandidate = nil
+    }
+
     private func restore(_ candidate: RestoreCandidate) async {
         isWorking = true
         message = nil
         defer {
             isWorking = false
+            isRestoring = false
             if candidate.isTemporary { try? FileManager.default.removeItem(at: candidate.url) }
             restoreCandidate = nil
         }

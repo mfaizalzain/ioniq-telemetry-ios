@@ -62,6 +62,9 @@ public extension Error {
             return "\(subject) could not establish a secure connection. This often means a "
                 + "public Wi-Fi network is intercepting traffic — try mobile data."
 
+        case .cancelled:
+            return "\(subject) was cancelled."
+
         default:
             return "\(subject) failed — the connection dropped. Try again when you have a "
                 + "stronger signal."

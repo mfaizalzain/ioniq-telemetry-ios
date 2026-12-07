@@ -1,8 +1,8 @@
-// CoreData — SwiftData models and repositories for Ioniq Telemetry.
+// CorePersistence — SwiftData models and repositories for Ioniq Telemetry.
 import Foundation
 
-/// Empty namespace for the CoreData module.
-public enum CoreData {
+/// Empty namespace for the CorePersistence module.
+public enum CorePersistence {
     /// Version identifier for the package.
     public static let version = "1.0.0"
 }

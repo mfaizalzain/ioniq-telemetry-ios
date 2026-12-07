@@ -1,5 +1,5 @@
 import Charts
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreUI
 import MapKit
@@ -11,6 +11,7 @@ struct TripDetailView: View {
     let trip: TripEntity
     let viewModel: TripsViewModel
 
+    @Environment(\.displayScale) private var displayScale
     @State private var samples: [SampleEntity] = []
     @State private var note: String = ""
     @State private var isEditingNote = false
@@ -56,7 +57,14 @@ struct TripDetailView: View {
                 } else {
                     DriveAnalyticsCard(analytics: analyzeDrive(samples: samples))
                     TraceChart(title: "STATE OF CHARGE", unit: "%", samples: samples, selectedTimestamp: $selectedTimestamp) { $0.soc }
-                    TraceChart(title: "SPEED", unit: "km/h", samples: samples, selectedTimestamp: $selectedTimestamp) { $0.speedKph }
+                    TraceChart(
+                        title: "SPEED",
+                        unit: viewModel.unitSystem == .imperial ? "mph" : "km/h",
+                        samples: samples,
+                        selectedTimestamp: $selectedTimestamp
+                    ) { sample in
+                        sample.speedKph.map { viewModel.unitSystem == .imperial ? $0 * 0.621371 : $0 }
+                    }
                     TraceChart(title: "POWER", unit: "kW", samples: samples, selectedTimestamp: $selectedTimestamp) { $0.powerKw }
                 }
 
@@ -82,7 +90,7 @@ struct TripDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     let renderer = ImageRenderer(content: TripShareImageCard(trip: trip, viewModel: viewModel))
-                    renderer.scale = UIScreen.main.scale
+                    renderer.scale = displayScale
                     shareImage = renderer.uiImage
                     showShareSheet = shareImage != nil
                 } label: {
@@ -98,6 +106,7 @@ struct TripDetailView: View {
         .task {
             samples = viewModel.samples(for: trip)
             note = trip.note ?? ""
+            isEditingNote = false
         }
     }
 
@@ -195,7 +204,9 @@ struct TripDetailView: View {
                 TextField("Add a note…", text: $note, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.plain)
-                    .onChange(of: note) { isEditingNote = true }
+                    .onChange(of: note) { _, newValue in
+                        isEditingNote = newValue != (trip.note ?? "")
+                    }
 
                 if isEditingNote {
                     Button("Save") {
@@ -344,10 +355,12 @@ private struct TraceChart: View {
                         .foregroundStyle(.tertiary)
                         .frame(height: 120)
                 } else {
-                    Chart(points, id: \.date) { point in
-                        LineMark(x: .value("Time", point.date), y: .value(title, point.value))
-                            .foregroundStyle(Color.appAccent)
-                            .interpolationMethod(.monotone)
+                    Chart {
+                        ForEach(points, id: \.date) { point in
+                            LineMark(x: .value("Time", point.date), y: .value(title, point.value))
+                                .foregroundStyle(Color.appAccent)
+                                .interpolationMethod(.monotone)
+                        }
 
                         if let selectedTimestamp {
                             RuleMark(x: .value("Selected", selectedTimestamp))

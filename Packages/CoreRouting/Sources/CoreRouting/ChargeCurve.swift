@@ -64,15 +64,17 @@ public struct ChargeCurve: Sendable {
         usableKwh: Double,
         packTempC: Float = 25
     ) -> Int {
-        if toSocPercent <= fromSocPercent { return 0 }
+        let fromSoc = min(max(fromSocPercent, 0), 100)
+        let toSoc = min(max(toSocPercent, 0), 100)
+        if toSoc <= fromSoc { return 0 }
         // No curve means no charging — powerAtSoc floors at 1 kW to avoid a divide
         // by zero, which would otherwise turn an empty curve into a 46-hour charge.
         if curve.isEmpty { return 0 }
         let derate = derateForTemp(packTempC: packTempC)
         var hours: Double = 0
-        var soc = fromSocPercent
-        while soc < toSocPercent {
-            let step = min(1, toSocPercent - soc)
+        var soc = fromSoc
+        while soc < toSoc {
+            let step = min(1, toSoc - soc)
             let power = max(powerAtSoc(socPercent: soc) * derate, 1)
             hours += (usableKwh * Double(step) / 100.0) / Double(power)
             soc += step
@@ -84,6 +86,8 @@ public struct ChargeCurve: Sendable {
     public func energyAddedKwh(
         fromSocPercent: Float, toSocPercent: Float, usableKwh: Double
     ) -> Float {
-        Float(max(toSocPercent - fromSocPercent, 0) / 100.0 * Float(usableKwh))
+        let fromSoc = min(max(fromSocPercent, 0), 100)
+        let toSoc = min(max(toSocPercent, 0), 100)
+        return Float(max(toSoc - fromSoc, 0) / 100.0 * Float(usableKwh))
     }
 }

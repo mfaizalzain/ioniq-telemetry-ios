@@ -134,9 +134,12 @@ public final class ConsumptionModel: Sendable {
 /// Recursive-least-squares style updater for the calibration factors. Each
 /// logged segment compares predicted vs actual energy and nudges the scales.
 public final class CalibrationUpdater: @unchecked Sendable {
+    private let lock = NSLock()
     private var factors: CalibrationFactors
 
-    public var current: CalibrationFactors { factors }
+    public var current: CalibrationFactors {
+        lock.withLock { factors }
+    }
 
     public init(factors: CalibrationFactors = CalibrationFactors()) {
         self.factors = factors
@@ -150,35 +153,44 @@ public final class CalibrationUpdater: @unchecked Sendable {
         ambientC: Float,
         actualEnergyKwh: Double
     ) -> CalibrationFactors {
-        if distanceKm < 1.0 || speedKph < 5.0 { return factors }
-        // Zero/near-zero measured energy (a bad trip log, or a regen-only segment)
-        // must not calibrate: it would drive the ratio to the 0.3 floor and ratchet
-        // the scales down on every trip. Reject it outright.
-        if actualEnergyKwh <= 0.05 { return factors }
-        let seedModel = ConsumptionModel(
-            calibration: CalibrationFactors(fittedSampleKm: 0.0)
-        )
-        let predicted = seedModel.segmentEnergyKwh(
-            distanceKm: distanceKm, speedKph: speedKph,
-            elevationGainM: elevationGainM, ambientC: ambientC
-        )
-        if predicted <= 0.05 { return factors }
+        lock.withLock {
+            if distanceKm < 1.0 || speedKph < 5.0 { return factors }
+            // Zero/near-zero measured energy (a bad trip log, or a regen-only segment)
+            // must not calibrate: it would drive the ratio to the 0.3 floor and ratchet
+            // the scales down on every trip. Reject it outright.
+            if actualEnergyKwh <= 0.05 { return factors }
 
-        let ratio = min(max(actualEnergyKwh / predicted, 0.3), 3.0)
-        // Aero dominates at speed, rolling at low speed — attribute the error accordingly.
-        let aeroWeight = min(max((speedKph - 40.0) / 80.0, 0.1), 0.9)
-        let gain = min(distanceKm / 50.0, 0.1)   // slow, stable convergence
+            // Predict closed-loop with the current scales so repeated segments
+            // converge to the car's real consumption instead of ratcheting open-loop.
+            let activeFactors = CalibrationFactors(
+                crrScale: factors.crrScale,
+                cdaScale: factors.cdaScale,
+                auxScale: factors.auxScale,
+                fittedSampleKm: max(factors.fittedSampleKm, CalibrationFactors.minCalibrationKm)
+            )
+            let currentModel = ConsumptionModel(calibration: activeFactors)
+            let predicted = currentModel.segmentEnergyKwh(
+                distanceKm: distanceKm, speedKph: speedKph,
+                elevationGainM: elevationGainM, ambientC: ambientC
+            )
+            if predicted <= 0.05 { return factors }
 
-        factors = CalibrationFactors(
-            crrScale: CalibrationFactors.clamp(
-                factors.crrScale + gain * (1 - aeroWeight) * (ratio - 1.0)
-            ),
-            cdaScale: CalibrationFactors.clamp(
-                factors.cdaScale + gain * aeroWeight * (ratio - 1.0)
-            ),
-            auxScale: factors.auxScale,
-            fittedSampleKm: factors.fittedSampleKm + distanceKm
-        )
-        return factors
+            let ratio = min(max(actualEnergyKwh / predicted, 0.3), 3.0)
+            // Aero dominates at speed, rolling at low speed — attribute the error accordingly.
+            let aeroWeight = min(max((speedKph - 40.0) / 80.0, 0.1), 0.9)
+            let gain = min(distanceKm / 50.0, 0.1)   // slow, stable convergence
+
+            factors = CalibrationFactors(
+                crrScale: CalibrationFactors.clamp(
+                    factors.crrScale + gain * (1 - aeroWeight) * (ratio - 1.0)
+                ),
+                cdaScale: CalibrationFactors.clamp(
+                    factors.cdaScale + gain * aeroWeight * (ratio - 1.0)
+                ),
+                auxScale: factors.auxScale,
+                fittedSampleKm: factors.fittedSampleKm + distanceKm
+            )
+            return factors
+        }
     }
 }

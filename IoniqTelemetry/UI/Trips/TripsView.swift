@@ -1,4 +1,4 @@
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreUI
 import SwiftUI
@@ -40,6 +40,30 @@ struct TripsView: View {
                         .padding(.horizontal)
                         .padding(.bottom, 8)
 
+                        if let errorMessage = viewModel.errorMessage {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(Color.appRed)
+                                Text(errorMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.appRed)
+                                Spacer()
+                                Button {
+                                    viewModel.dismissError()
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Dismiss error")
+                            }
+                            .padding(10)
+                            .background(Color.appRed.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+                        }
+
                         switch tab {
                         case .trips:
                             if viewModel.trips.isEmpty {
@@ -65,6 +89,7 @@ struct TripsView: View {
             .overlay(alignment: .bottom) {
                 if let viewModel, viewModel.recentlyDeleted != nil {
                     UndoBar(
+                        token: viewModel.undoToken,
                         message: "Trip deleted",
                         onUndo: { viewModel.undoDelete() },
                         onDismiss: { viewModel.dismissUndo() }
@@ -74,7 +99,7 @@ struct TripsView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: viewModel?.recentlyDeleted?.id)
+            .animation(.easeInOut(duration: 0.2), value: viewModel?.undoToken)
             .alert(item: $pendingDelete) { target in
                 switch target {
                 case .trip:
@@ -380,6 +405,7 @@ struct SocBar: View {
 // MARK: - Undo
 
 struct UndoBar: View {
+    let token: UUID
     let message: String
     let onUndo: () -> Void
     let onDismiss: () -> Void
@@ -396,10 +422,9 @@ struct UndoBar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(Color.appSurfaceVariant, in: RoundedRectangle(cornerRadius: 12))
-        // Keyed on the message so a second delete restarts the countdown. A bare
-        // `.task` is tied to view identity, and SwiftUI reuses this slot — the
-        // replacement bar inherited the finished task and never dismissed itself.
-        .task(id: message) {
+        // Keyed on a unique delete token so consecutive deletes with the same
+        // message always restart the 5-second countdown.
+        .task(id: token) {
             // Matches the system snackbar dwell time before the undo lapses.
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }

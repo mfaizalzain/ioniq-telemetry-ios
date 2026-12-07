@@ -170,7 +170,7 @@ public final class TirePressureMonitor {
             alerted.remove(name)
         }
 
-        let low = readings.filter { $0.1 < minKpa }
+        let low = readings.filter { $0.1 > 0 && $0.1 < minKpa }
         let newlyLow = low.filter { !alerted.contains($0.0) }
         guard !newlyLow.isEmpty else { return }
         newlyLow.forEach { alerted.insert($0.0) }

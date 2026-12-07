@@ -1,5 +1,5 @@
 import Combine
-import CoreData
+import CorePersistence
 import CoreDomain
 import CoreRouting
 import Foundation

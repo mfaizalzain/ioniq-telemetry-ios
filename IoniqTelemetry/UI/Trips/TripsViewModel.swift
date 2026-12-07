@@ -1,5 +1,5 @@
 import Combine
-import CoreData
+import CorePersistence
 import CoreDomain
 import Foundation
 
@@ -30,20 +30,45 @@ final class TripsViewModel {
     /// Vehicle baseline efficiency in kWh/100km. Derived from recent trips when data
     /// is available, or nil before enough data exists.
     var efficiencyBaseline: Double? {
-        let completed = trips.filter { $0.endTime != nil && $0.avgConsumptionKwhPer100km != nil && $0.avgConsumptionKwhPer100km! > 0 }
-        guard completed.count >= 3 else { return nil }
-        let avg = completed.compactMap { Double($0.avgConsumptionKwhPer100km!) }.reduce(0, +) / Double(completed.count)
-        return avg
+        let values = trips.compactMap { trip -> Double? in
+            guard trip.endTime != nil,
+                  let consumption = trip.avgConsumptionKwhPer100km,
+                  consumption > 0 else { return nil }
+            return Double(consumption)
+        }
+        guard values.count >= 3 else { return nil }
+        return values.reduce(0, +) / Double(values.count)
     }
 
     /// Set after a delete so the UI can offer an undo before the row is gone for good.
     private(set) var recentlyDeleted: TripEntity?
+    /// Unique token incremented on every delete so consecutive deletes reset the UndoBar timer.
+    private(set) var undoToken = UUID()
+
+    private static let monthKeyFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM"
+        return formatter
+    }()
+
+    private static let monthTitleFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMMM yyyy")
+        return formatter
+    }()
 
     private let services: AppServices
     private var cancellables = Set<AnyCancellable>()
 
     init(services: AppServices) {
         self.services = services
+        let initialPrefs = services.preferences.currentPreferences
+        self.unitSystem = initialPrefs.unitSystem
+        self.aiKey = initialPrefs.aiKey
+        self.aiProvider = initialPrefs.aiProvider
+        self.aiFeaturesEnabled = initialPrefs.aiFeaturesEnabled
+        self.isPro = services.isPro
+
         services.preferences.preferences
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in
@@ -74,17 +99,13 @@ final class TripsViewModel {
     }
 
     var monthGroups: [MonthGroup] {
-        let keyFormatter = DateFormatter()
-        keyFormatter.dateFormat = "yyyy-MM"
-        let titleFormatter = DateFormatter()
-        titleFormatter.setLocalizedDateFormatFromTemplate("MMMM yyyy")
-
-        return Dictionary(grouping: trips) { keyFormatter.string(from: $0.startTime) }
+        Dictionary(grouping: trips) { Self.monthKeyFormatter.string(from: $0.startTime) }
             .sorted { $0.key > $1.key }
-            .map { key, value in
-                MonthGroup(
+            .compactMap { key, value in
+                guard let first = value.first else { return nil }
+                return MonthGroup(
                     id: key,
-                    title: titleFormatter.string(from: value[0].startTime),
+                    title: Self.monthTitleFormatter.string(from: first.startTime),
                     trips: value.sorted { $0.startTime > $1.startTime }
                 )
             }
@@ -96,6 +117,7 @@ final class TripsViewModel {
         do {
             try services.tripLog.deleteTrip(id: trip.id)
             recentlyDeleted = trip
+            undoToken = UUID()
             refresh()
         } catch {
             errorMessage = error.localizedDescription
@@ -125,6 +147,7 @@ final class TripsViewModel {
     }
 
     func dismissUndo() { recentlyDeleted = nil }
+    func dismissError() { errorMessage = nil }
 
     func setNote(_ note: String?, for trip: TripEntity) {
         do {

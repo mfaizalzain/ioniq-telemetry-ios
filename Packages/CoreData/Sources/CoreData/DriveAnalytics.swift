@@ -38,6 +38,16 @@ private let movingKph: Float = 3
 private let maxGapHours: Double = 60.0 / 3600.0
 
 public func analyzeDrive(samples: [SampleEntity]) -> DriveAnalytics {
+    guard samples.count >= 2 else {
+        return DriveAnalytics(
+            grossConsumedKwh: 0,
+            regenKwh: 0,
+            netConsumedKwh: 0,
+            regenSharePercent: 0,
+            hasData: false
+        )
+    }
+
     var consumed = 0.0
     var regen = 0.0
 

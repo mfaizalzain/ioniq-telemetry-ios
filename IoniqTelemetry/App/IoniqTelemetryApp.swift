@@ -1,6 +1,6 @@
 import SwiftUI
 import CoreDomain
-import CoreData
+import CorePersistence
 import CoreOBD
 import CoreRouting
 import CoreUI

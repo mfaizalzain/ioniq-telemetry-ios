@@ -13,10 +13,11 @@ enum UsageCostFormatter {
     /// no currency marker.
     static func currencySymbol(of raw: String?) -> String {
         guard let raw else { return "" }
-        // Same alternatives as Android, plus \bRM\b (word-bounded so "FORM"
-        // never matches). Case-insensitive; the first match wins.
+        // Same alternatives as Android (word-bounded so substrings inside words
+        // never match), plus RM/MYR (supporting both "RM 1.50" and "RM1.50" while
+        // rejecting "FORM"). Case-insensitive; the first match wins.
         guard let regex = try? NSRegularExpression(
-            pattern: "[£€$¥]|(?:USD|EUR|GBP|AUD|CAD|CHF)|\\bRM\\b",
+            pattern: "[£€$¥]|\\b(?:USD|EUR|GBP|AUD|CAD|CHF)\\b|(?<![A-Za-z])(?:RM|MYR)(?=\\s*\\d|\\b)",
             options: [.caseInsensitive]
         ), let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
           let range = Range(match.range, in: raw) else { return "" }
@@ -25,7 +26,7 @@ enum UsageCostFormatter {
         case "USD", "AUD", "CAD": return "$"
         case "EUR": return "€"
         case "GBP": return "£"
-        case "RM": return "RM" // normalised to uppercase even for "rm …"
+        case "RM", "MYR": return "RM" // normalised to uppercase even for "rm …" / "MYR …"
         default: return marker // "CHF", "¥", … — keep the matched text as-is
         }
     }
@@ -52,9 +53,10 @@ enum UsageCostFormatter {
             "\\b(?:check|see|contact|call|visit|app|member)\\b", in: s, caseInsensitive: true
         )
 
-        // Does the string carry an actual pricing signal? (Same three probes as Android.)
+        // Does the string carry an actual pricing signal? (Same probes as Android, plus RM/MYR.)
         let hasPriceSignal = containsMatch("[£$€¥]", in: s)
-            || containsMatch("[\\d.]+\\s*(?:€|\\$|£|¥|GBP|EUR|USD|kWh)", in: s, caseInsensitive: true)
+            || containsMatch("(?<![A-Za-z])(?:RM|MYR)(?=\\s*\\d)", in: s, caseInsensitive: true)
+            || containsMatch("[\\d.]+\\s*(?:€|\\$|£|¥|GBP|EUR|USD|RM|MYR|kWh)", in: s, caseInsensitive: true)
             || containsMatch("(?:€|\\$|£|¥)\\s*[\\d.]+", in: s, caseInsensitive: true)
 
         if hasInstruction && !hasPriceSignal { return nil }

@@ -96,8 +96,10 @@ final class VehicleLocationProvider: NSObject {
 
     /// Requires `location` in `UIBackgroundModes` — without it, assigning
     /// `allowsBackgroundLocationUpdates` raises `NSInvalidArgumentException`.
+    /// Permitted for both `.authorizedAlways` and `.authorizedWhenInUse` when
+    /// `showsBackgroundLocationIndicator` is enabled.
     private func enableBackgroundUpdatesIfAllowed() {
-        guard manager.authorizationStatus == .authorizedAlways else { return }
+        guard hasLocationPermission else { return }
         manager.allowsBackgroundLocationUpdates = true
         // The blue pill. An always-on automotive session is expected to show it,
         // and hiding a background GPS session is a review rejection.
@@ -114,7 +116,15 @@ final class VehicleLocationProvider: NSObject {
     }
 
     private func authorizationChanged() {
-        guard isTracking, hasLocationPermission else { return }
+        guard isTracking else { return }
+        guard hasLocationPermission else {
+            manager.stopUpdatingLocation()
+            manager.allowsBackgroundLocationUpdates = false
+            activityManager?.stopActivityUpdates()
+            latestFix = nil
+            isInVehicle = false
+            return
+        }
         manager.startUpdatingLocation()
         enableBackgroundUpdatesIfAllowed()
         startActivityUpdates()
@@ -145,7 +155,10 @@ extension VehicleLocationProvider: CLLocationManagerDelegate {
             lon: location.coordinate.longitude,
             at: location.timestamp
         )
-        Task { @MainActor in self.latestFix = fix }
+        Task { @MainActor in
+            guard self.isTracking else { return }
+            self.latestFix = fix
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {

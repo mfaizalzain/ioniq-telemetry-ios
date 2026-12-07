@@ -1,4 +1,4 @@
-import CoreData
+import CorePersistence
 import CoreDomain
 import Foundation
 
@@ -200,17 +200,20 @@ final class AiService {
             statsLines.append("Total driving time: \(h > 0 ? "\(h)h " : "")\(m)m")
         }
 
-        // Most efficient day — lowest average consumption.
+        // Most efficient day — lowest positive average consumption.
         let dayGrouped = Dictionary(grouping: trips) { Calendar.current.startOfDay(for: $0.startTime) }
-        let bestDay = dayGrouped.min { a, b in
-            dayConsumption(a.value) < dayConsumption(b.value)
-        }
-        if let (day, dayTrips) = bestDay {
+        let bestDay = dayGrouped
+            .compactMap { day, dayTrips -> (Date, Float)? in
+                let avg = dayConsumption(dayTrips)
+                return avg > 0 ? (day, avg) : nil
+            }
+            .min { $0.1 < $1.1 }
+        if let (day, bestAvg) = bestDay {
             let formatter = DateFormatter()
             formatter.setLocalizedDateFormatFromTemplate("EEEE")
             statsLines.append(
                 "Most efficient day: \(formatter.string(from: day)) "
-                    + "(\(String(format: "%.1f", dayConsumption(dayTrips))) kWh/100km)"
+                    + "(\(String(format: "%.1f", bestAvg)) kWh/100km)"
             )
         }
 
@@ -374,15 +377,13 @@ final class AiService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw AiError.networkError("No response")
-        }
+        let (data, httpResponse) = try await dataWithRetry(for: request)
 
         guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8) ?? "-"
-            throw AiError.apiError(httpResponse.statusCode, body)
+            throw AiError.apiError(
+                httpResponse.statusCode,
+                sanitizedErrorMessage(statusCode: httpResponse.statusCode, data: data)
+            )
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -390,7 +391,11 @@ final class AiService {
               let first = candidates.first,
               let content = first["content"] as? [String: Any],
               let parts = content["parts"] as? [[String: Any]],
-              let text = parts.first?["text"] as? String else {
+              let text = parts.first(where: { part in
+                  let isThought = (part["thought"] as? Bool) ?? false
+                  guard !isThought, let candidateText = part["text"] as? String else { return false }
+                  return !candidateText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              })?["text"] as? String else {
             throw AiError.decodingError
         }
 
@@ -434,15 +439,13 @@ final class AiService {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw AiError.networkError("No response")
-        }
+        let (data, httpResponse) = try await dataWithRetry(for: request)
 
         guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8) ?? "-"
-            throw AiError.apiError(httpResponse.statusCode, body)
+            throw AiError.apiError(
+                httpResponse.statusCode,
+                sanitizedErrorMessage(statusCode: httpResponse.statusCode, data: data)
+            )
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -472,6 +475,54 @@ final class AiService {
         }
 
         return trimmed
+    }
+
+    /// Performs an HTTP request with bounded exponential-backoff retry (up to 2
+    /// retries) on transient 429/503 responses.
+    private func dataWithRetry(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let maxRetries = 2
+        for attempt in 0...maxRetries {
+            let (data, response) = try await session.data(for: request)
+            guard let httpResponse = response as? HTTPURLResponse else {
+                throw AiError.networkError("No response")
+            }
+            let isRetryable = httpResponse.statusCode == 429 || httpResponse.statusCode == 503
+            if isRetryable && attempt < maxRetries {
+                let delaySeconds = 1 << attempt // 1s, 2s
+                try await Task.sleep(for: .seconds(delaySeconds))
+                continue
+            }
+            return (data, httpResponse)
+        }
+        throw AiError.networkError("No response")
+    }
+
+    /// Produces a short, safe user-facing error summary for non-200 HTTP responses
+    /// without exposing raw HTML, stack traces, or unbounded response payloads.
+    private func sanitizedErrorMessage(statusCode: Int, data: Data) -> String {
+        switch statusCode {
+        case 401, 403:
+            return "Invalid or unauthorized API key."
+        case 404:
+            return "Model or endpoint not found."
+        case 429:
+            return "Rate limit exceeded. Please try again shortly."
+        case 500...599:
+            return "Service temporarily unavailable."
+        default:
+            break
+        }
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let nested = (json["error"] as? [String: Any])?["message"] as? String
+            let topLevel = json["message"] as? String
+            if let message = (nested ?? topLevel)?
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !message.isEmpty {
+                return message.count > 140 ? String(message.prefix(137)) + "…" : message
+            }
+        }
+        return "Request failed (HTTP \(statusCode))."
     }
 
     /// A session row: everything the charging prompt asks about — including the date
