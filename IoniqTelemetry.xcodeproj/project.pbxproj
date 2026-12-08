@@ -19,16 +19,21 @@
 		29993D664074FA2464D98DB2 /* VehiclePickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89B30D3916F39057886D6B58 /* VehiclePickerSheet.swift */; };
 		2B0F7DBB540A6AC24475378A /* SwiftData.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 54C12EF4A0F03A94394B3443 /* SwiftData.framework */; };
 		2E453C9AD469AC7D159FAB3D /* CarPlayConnectionMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7F75FFCA52102A8E99D7809 /* CarPlayConnectionMonitor.swift */; };
+		2FF010BB34C4FC2FDBACAE03 /* TelemetryActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1580D2F9CFD138C304DEC5C /* TelemetryActivityAttributes.swift */; };
 		354C54579B3F393E53E68199 /* TelemetryLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E89F24EE6ECA62494931088 /* TelemetryLiveActivity.swift */; };
 		3729A76F447A55EA00F35DAE /* CarPlay.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5CD51D249AA7A6761D98B76D /* CarPlay.framework */; };
+		375D4CEF93DFF3454D16998D /* IoniqTelemetryWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 33F3FACD61003EE89DB5AF34 /* IoniqTelemetryWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		38618D9EAA1DD709A42A9D35 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C957AE90FEEF961928BE8F4A /* CarPlaySceneDelegate.swift */; };
+		3A16B0087340925689E8D31D /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B3C0739100A63365BC177C22 /* ActivityKit.framework */; };
 		3C30C239DD74918E41A5034F /* DataSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFDF516A468A77CCD6985D3A /* DataSection.swift */; };
 		449483518D023F014ABE7E73 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B6ECC04918055FCDD1B2BFB /* SettingsView.swift */; };
 		488D648D249927D9FC127D94 /* TripDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88D3784E71C842EED4005A96 /* TripDetailView.swift */; };
 		4D000C0C958F411F7D6A3FF4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 71E75764760802E4E8D492C3 /* Assets.xcassets */; };
 		4F7340CC09E6C7074F257739 /* CarPlayMetricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9422CE75AD2E57C928DE1054 /* CarPlayMetricsTests.swift */; };
 		521CE02F3CCEBE090EB69B25 /* RemindersSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CBDFC16299FFC52021EEBE4 /* RemindersSection.swift */; };
+		568DB48E109FEAD0EE7A8265 /* TelemetryLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 786CECB7725A30D2DF54A83E /* TelemetryLiveActivityWidget.swift */; };
 		58FF896F28601DACFC7E543E /* VehicleLocationProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27EDF8359710AED96EF1DC16 /* VehicleLocationProvider.swift */; };
+		5FEF3B750A96105394FABC30 /* IoniqTelemetryWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ECE9E4F6EB9E28E682F54B7 /* IoniqTelemetryWidgetsBundle.swift */; };
 		602315C0596033975E43E07F /* CoreBluetooth.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E895DF443FCEEE5C5E060871 /* CoreBluetooth.framework */; };
 		64437CD9A71B3719571633A9 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 67165E3C3B428C078A95ED99 /* LaunchScreen.storyboard */; };
 		65E8F435BBCCED2E88B9C46C /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3F6099A4448EEBE22D1F18A1 /* StoreKit.framework */; };
@@ -45,9 +50,11 @@
 		7D8AD819E4D270C82B43EE9F /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CAA05DCFB71BC190BABB2E56 /* SwiftUI.framework */; };
 		82BD22F8A6DFE7105725A9B1 /* DisplaySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00DDEEE5BD92E6BA7A37535 /* DisplaySection.swift */; };
 		86FD1D0BE18C53A9F2D136FC /* CoreRouting in Frameworks */ = {isa = PBXBuildFile; productRef = 361EBE86862C04F207736117 /* CoreRouting */; };
+		8CF4BF368C2627E36FDE2FC7 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A818EF11B1EBFB0C3C7F49E /* WidgetKit.framework */; };
 		924A7A2F61DB93DA55F9B4F8 /* PostTripBriefingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8897BD5040316FAF28912DC /* PostTripBriefingView.swift */; };
 		95CD979327A25A692F340979 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 3ECD94F709F2E3AA509C11CD /* Localizable.xcstrings */; };
 		95F25117F336829F31773888 /* AppRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8172C23BE112C6BFD8D27007 /* AppRootView.swift */; };
+		96989D0CFB4137CBC5E531AB /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CAA05DCFB71BC190BABB2E56 /* SwiftUI.framework */; };
 		A7DB6651E2C7C759E0DB7FA2 /* Charts.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C2E780AE209C0CDA7D504DD2 /* Charts.framework */; };
 		B1A4DA9B674AAAF6B40425DD /* IoniqTelemetryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 734AFC3926EFA5634B2080D6 /* IoniqTelemetryApp.swift */; };
 		B2FF332CEFAD88246DC5B1C1 /* PaywallViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C8ADDBDBC5A342476500F5 /* PaywallViewModel.swift */; };
@@ -56,6 +63,7 @@
 		BEC154E380F88BD73F911422 /* NotificationActionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDF661EBC86597CE9E53BC93 /* NotificationActionHandler.swift */; };
 		C806C545266A393FF6046E31 /* CorePersistence in Frameworks */ = {isa = PBXBuildFile; productRef = 92574CADD69CC320133AAB0C /* CorePersistence */; };
 		CD14EF3A45BD2BABB770F360 /* TripsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17DA8DC491CA28199554CE44 /* TripsViewModel.swift */; };
+		CDE94F205C2FD58787D07EFB /* TelemetryActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1580D2F9CFD138C304DEC5C /* TelemetryActivityAttributes.swift */; };
 		D367EF32920B8BBA7A9066E0 /* AIDigestSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DAFDDF866DA9EAF02A85E40 /* AIDigestSection.swift */; };
 		DA711EE94721F86CDFC4F3D2 /* Speech.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1025A4ECE56E6140DA4895E4 /* Speech.framework */; };
 		DAD39E303748C1CBCE8FE3D8 /* ReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D8F81C16E668B8CC458495 /* ReminderScheduler.swift */; };
@@ -70,6 +78,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		10360390B0246F861D3D55BA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B71A3E7A38BFAAB0B0C4A771 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BFBE59804639AEB12BED1515;
+			remoteInfo = IoniqTelemetryWidgets;
+		};
 		5C205E1DEB0A93F6760BE254 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = B71A3E7A38BFAAB0B0C4A771 /* Project object */;
@@ -78,6 +93,20 @@
 			remoteInfo = IoniqTelemetry;
 		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		680560BE007433152CFF44E1 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				375D4CEF93DFF3454D16998D /* IoniqTelemetryWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		02F27779AB748111ADD5A0EE /* CoreDomain */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CoreDomain; path = Packages/CoreDomain; sourceTree = SOURCE_ROOT; };
@@ -91,6 +120,7 @@
 		2CA7787CA2956E9CEBE9B8AA /* LocationProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationProviderTests.swift; sourceTree = "<group>"; };
 		2CBDFC16299FFC52021EEBE4 /* RemindersSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersSection.swift; sourceTree = "<group>"; };
 		32E9FE22691E04299E54FB99 /* CarPlayMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayMetrics.swift; sourceTree = "<group>"; };
+		33F3FACD61003EE89DB5AF34 /* IoniqTelemetryWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = IoniqTelemetryWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		39E4C656FFEE54E2D359DFD6 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
 		3BD0F36BBF1F0EC4A7BF4C1D /* CoreUI */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CoreUI; path = Packages/CoreUI; sourceTree = SOURCE_ROOT; };
 		3DAFDDF866DA9EAF02A85E40 /* AIDigestSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIDigestSection.swift; sourceTree = "<group>"; };
@@ -98,6 +128,7 @@
 		3ECD94F709F2E3AA509C11CD /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		3F6099A4448EEBE22D1F18A1 /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
 		47AD48321C5F8754904DC3A3 /* DashboardViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardViewModel.swift; sourceTree = "<group>"; };
+		4A818EF11B1EBFB0C3C7F49E /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		54C12EF4A0F03A94394B3443 /* SwiftData.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftData.framework; path = System/Library/Frameworks/SwiftData.framework; sourceTree = SDKROOT; };
 		5CA626BD167720CB91E5DA00 /* SettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModel.swift; sourceTree = "<group>"; };
 		5CD51D249AA7A6761D98B76D /* CarPlay.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CarPlay.framework; path = System/Library/Frameworks/CarPlay.framework; sourceTree = SDKROOT; };
@@ -105,6 +136,7 @@
 		6F4CB406BD5FDC8C8BFD3789 /* CoreData */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CoreData; path = Packages/CoreData; sourceTree = SOURCE_ROOT; };
 		71E75764760802E4E8D492C3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		734AFC3926EFA5634B2080D6 /* IoniqTelemetryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IoniqTelemetryApp.swift; sourceTree = "<group>"; };
+		786CECB7725A30D2DF54A83E /* TelemetryLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryLiveActivityWidget.swift; sourceTree = "<group>"; };
 		7989C5DE8BAB8D4052549AB7 /* PaywallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallView.swift; sourceTree = "<group>"; };
 		7A7AC19356FAE862F3F3F8B1 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Secrets.xcconfig; sourceTree = "<group>"; };
 		7B3BD72A95E554A583F634A7 /* IoniqTelemetry.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = IoniqTelemetry.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -112,12 +144,14 @@
 		8172C23BE112C6BFD8D27007 /* AppRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRootView.swift; sourceTree = "<group>"; };
 		88D3784E71C842EED4005A96 /* TripDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripDetailView.swift; sourceTree = "<group>"; };
 		89B30D3916F39057886D6B58 /* VehiclePickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VehiclePickerSheet.swift; sourceTree = "<group>"; };
+		8ECE9E4F6EB9E28E682F54B7 /* IoniqTelemetryWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IoniqTelemetryWidgetsBundle.swift; sourceTree = "<group>"; };
 		9422CE75AD2E57C928DE1054 /* CarPlayMetricsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayMetricsTests.swift; sourceTree = "<group>"; };
 		9A602CFDC8597B98B79771BF /* CarPlayPointOfInterest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayPointOfInterest.swift; sourceTree = "<group>"; };
 		9AD72D2698920511CEDD113A /* AiService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AiService.swift; sourceTree = "<group>"; };
 		9E81703FF6D9ABDDBA38FDCD /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		9FAD7209721D00BF6A517CFA /* MapsNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapsNavigation.swift; sourceTree = "<group>"; };
 		B24E658A0630C85D5EADB297 /* BatteryHealthReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryHealthReportView.swift; sourceTree = "<group>"; };
+		B3C0739100A63365BC177C22 /* ActivityKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; path = System/Library/Frameworks/ActivityKit.framework; sourceTree = SDKROOT; };
 		B42B4D82470CE7E0B542CE25 /* AdapterPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdapterPickerSheet.swift; sourceTree = "<group>"; };
 		B5D8F81C16E668B8CC458495 /* ReminderScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderScheduler.swift; sourceTree = "<group>"; };
 		B7F75FFCA52102A8E99D7809 /* CarPlayConnectionMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayConnectionMonitor.swift; sourceTree = "<group>"; };
@@ -141,6 +175,7 @@
 		E87216F0D499E20E17EFB892 /* CoreRouting */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CoreRouting; path = Packages/CoreRouting; sourceTree = SOURCE_ROOT; };
 		E895DF443FCEEE5C5E060871 /* CoreBluetooth.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreBluetooth.framework; path = System/Library/Frameworks/CoreBluetooth.framework; sourceTree = SDKROOT; };
 		EFE32C8496238553DAA69B52 /* AdaptiveLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveLayoutTests.swift; sourceTree = "<group>"; };
+		F1580D2F9CFD138C304DEC5C /* TelemetryActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryActivityAttributes.swift; sourceTree = "<group>"; };
 		F51589414820D8BEF9A7ACFC /* IoniqTelemetryTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = IoniqTelemetryTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F928199730EF5D5C4706F89A /* MapKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MapKit.framework; path = System/Library/Frameworks/MapKit.framework; sourceTree = SDKROOT; };
 		F9C8ADDBDBC5A342476500F5 /* PaywallViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallViewModel.swift; sourceTree = "<group>"; };
@@ -168,6 +203,16 @@
 				A7DB6651E2C7C759E0DB7FA2 /* Charts.framework in Frameworks */,
 				DA711EE94721F86CDFC4F3D2 /* Speech.framework in Frameworks */,
 				F8682992E3B4E8CF5CBAA411 /* AVFoundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		35A0390AEC388486F287EBBE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8CF4BF368C2627E36FDE2FC7 /* WidgetKit.framework in Frameworks */,
+				96989D0CFB4137CBC5E531AB /* SwiftUI.framework in Frameworks */,
+				3A16B0087340925689E8D31D /* ActivityKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -259,6 +304,7 @@
 			children = (
 				7B3BD72A95E554A583F634A7 /* IoniqTelemetry.app */,
 				F51589414820D8BEF9A7ACFC /* IoniqTelemetryTests.xctest */,
+				33F3FACD61003EE89DB5AF34 /* IoniqTelemetryWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -278,6 +324,7 @@
 		841728492C6D28FCDDDF15C7 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				B3C0739100A63365BC177C22 /* ActivityKit.framework */,
 				39E4C656FFEE54E2D359DFD6 /* AVFoundation.framework */,
 				C099E3944C24DCE57842106B /* BackgroundTasks.framework */,
 				5CD51D249AA7A6761D98B76D /* CarPlay.framework */,
@@ -288,6 +335,7 @@
 				3F6099A4448EEBE22D1F18A1 /* StoreKit.framework */,
 				54C12EF4A0F03A94394B3443 /* SwiftData.framework */,
 				CAA05DCFB71BC190BABB2E56 /* SwiftUI.framework */,
+				4A818EF11B1EBFB0C3C7F49E /* WidgetKit.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -322,6 +370,16 @@
 			path = .;
 			sourceTree = "<group>";
 		};
+		B9899815D00AE43F4E3DAB00 /* IoniqTelemetryWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				8ECE9E4F6EB9E28E682F54B7 /* IoniqTelemetryWidgetsBundle.swift */,
+				F1580D2F9CFD138C304DEC5C /* TelemetryActivityAttributes.swift */,
+				786CECB7725A30D2DF54A83E /* TelemetryLiveActivityWidget.swift */,
+			);
+			path = IoniqTelemetryWidgets;
+			sourceTree = "<group>";
+		};
 		C19C0657CF43D6ABD700DECE /* Paywall */ = {
 			isa = PBXGroup;
 			children = (
@@ -337,6 +395,7 @@
 				B23FCFA5E1ABF2C7D88320D3 /* ioniq-telemetry-ios */,
 				4E4814EB891D889E5166DD78 /* IoniqTelemetry */,
 				E3B07F07FFBF7931162ED362 /* IoniqTelemetryTests */,
+				B9899815D00AE43F4E3DAB00 /* IoniqTelemetryWidgets */,
 				6C3D7B8736A4CAF3728E0DCA /* Packages */,
 				841728492C6D28FCDDDF15C7 /* Frameworks */,
 				7699C1A1B2022B939B3EBD67 /* Products */,
@@ -410,6 +469,24 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		BFBE59804639AEB12BED1515 /* IoniqTelemetryWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AF27805A07E4CD56873D7305 /* Build configuration list for PBXNativeTarget "IoniqTelemetryWidgets" */;
+			buildPhases = (
+				BD051BE6A62B3322E6931CB1 /* Sources */,
+				35A0390AEC388486F287EBBE /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = IoniqTelemetryWidgets;
+			packageProductDependencies = (
+			);
+			productName = IoniqTelemetryWidgets;
+			productReference = 33F3FACD61003EE89DB5AF34 /* IoniqTelemetryWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		E02A0C2C6DD3F5419D371F23 /* IoniqTelemetryTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = DBCDF476678587180D11E5BC /* Build configuration list for PBXNativeTarget "IoniqTelemetryTests" */;
@@ -435,10 +512,12 @@
 				2E398916D432803088BE1D4E /* Sources */,
 				DF862B193AA36ED185977B99 /* Resources */,
 				2B07E3995F6664FE73D0CAB5 /* Frameworks */,
+				680560BE007433152CFF44E1 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				FA89CC4E2DFB27A1524CD0B0 /* PBXTargetDependency */,
 			);
 			name = IoniqTelemetry;
 			packageProductDependencies = (
@@ -461,6 +540,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					BFBE59804639AEB12BED1515 = {
+						DevelopmentTeam = S232V5F699;
+					};
 					E02A0C2C6DD3F5419D371F23 = {
 						DevelopmentTeam = S232V5F699;
 					};
@@ -492,6 +574,7 @@
 			projectRoot = "";
 			targets = (
 				F977AC26DC85D302D89A4B9B /* IoniqTelemetry */,
+				BFBE59804639AEB12BED1515 /* IoniqTelemetryWidgets */,
 				E02A0C2C6DD3F5419D371F23 /* IoniqTelemetryTests */,
 			);
 		};
@@ -546,6 +629,7 @@
 				521CE02F3CCEBE090EB69B25 /* RemindersSection.swift in Sources */,
 				449483518D023F014ABE7E73 /* SettingsView.swift in Sources */,
 				7BFD7C815E57122C9FA9009A /* SettingsViewModel.swift in Sources */,
+				2FF010BB34C4FC2FDBACAE03 /* TelemetryActivityAttributes.swift in Sources */,
 				354C54579B3F393E53E68199 /* TelemetryLiveActivity.swift in Sources */,
 				488D648D249927D9FC127D94 /* TripDetailView.swift in Sources */,
 				F5358B51092E6DF7F0F23662 /* TripsView.swift in Sources */,
@@ -567,6 +651,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BD051BE6A62B3322E6931CB1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5FEF3B750A96105394FABC30 /* IoniqTelemetryWidgetsBundle.swift in Sources */,
+				CDE94F205C2FD58787D07EFB /* TelemetryActivityAttributes.swift in Sources */,
+				568DB48E109FEAD0EE7A8265 /* TelemetryLiveActivityWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -574,6 +668,11 @@
 			isa = PBXTargetDependency;
 			target = F977AC26DC85D302D89A4B9B /* IoniqTelemetry */;
 			targetProxy = 5C205E1DEB0A93F6760BE254 /* PBXContainerItemProxy */;
+		};
+		FA89CC4E2DFB27A1524CD0B0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BFBE59804639AEB12BED1515 /* IoniqTelemetryWidgets */;
+			targetProxy = 10360390B0246F861D3D55BA /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -642,6 +741,22 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		59492C5BD019DAFB499DE43A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = IoniqTelemetryWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.fmz.IoniqTelemetry.Widgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
@@ -811,6 +926,25 @@
 			};
 			name = Debug;
 		};
+		94CCA18046759C03707B756C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Distribution";
+				CODE_SIGN_STYLE = Manual;
+				INFOPLIST_FILE = IoniqTelemetryWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.fmz.IoniqTelemetry.Widgets;
+				PROVISIONING_PROFILE_SPECIFIER = "$(WIDGET_PROFILE_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 		990ECBE85FA0F1A7DF75B3DF /* Debug-CarPlay */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7A7AC19356FAE862F3F3F8B1 /* Secrets.xcconfig */;
@@ -824,6 +958,22 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.fmz.IoniqTelemetry;
 				SDKROOT = iphoneos;
 				SWIFT_INSTALL_OBJC_HEADER = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = "Debug-CarPlay";
+		};
+		BA4F14A2136F03D6D1023D4E /* Debug-CarPlay */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = IoniqTelemetryWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.fmz.IoniqTelemetry.Widgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = "Debug-CarPlay";
@@ -898,6 +1048,16 @@
 				83E16173D5538EBA365892F3 /* Debug */,
 				990ECBE85FA0F1A7DF75B3DF /* Debug-CarPlay */,
 				6A8B8CD868D85DDE81B435C2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		AF27805A07E4CD56873D7305 /* Build configuration list for PBXNativeTarget "IoniqTelemetryWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59492C5BD019DAFB499DE43A /* Debug */,
+				BA4F14A2136F03D6D1023D4E /* Debug-CarPlay */,
+				94CCA18046759C03707B756C /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

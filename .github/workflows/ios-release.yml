@@ -89,18 +89,22 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 
-      - name: Install provisioning profile
+      - name: Install provisioning profiles
         env:
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_WIDGET_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROVISIONING_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
           PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
           mkdir -p "$PROFILE_DIR"
           echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_DIR/profile.mobileprovision"
-          # Derive the profile NAME from the file; exportOptions.plist and
+          echo "$IOS_WIDGET_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_DIR/widget-profile.mobileprovision"
+          # Derive each profile NAME from the file; exportOptions.plist and
           # PROVISIONING_PROFILE_SPECIFIER both need it.
           PROFILE_NAME="$(security cms -D -i "$PROFILE_DIR/profile.mobileprovision" | plutil -extract Name raw -)"
+          WIDGET_PROFILE_NAME="$(security cms -D -i "$PROFILE_DIR/widget-profile.mobileprovision" | plutil -extract Name raw -)"
           echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+          echo "WIDGET_PROFILE_NAME=$WIDGET_PROFILE_NAME" >> "$GITHUB_ENV"
 
       - name: Resolve version & build number
         env:
@@ -173,6 +177,8 @@ jobs:
               <dict>
                   <key>com.fmz.IoniqTelemetry</key>
                   <string>${PROFILE_NAME}</string>
+                  <key>com.fmz.IoniqTelemetry.Widgets</key>
+                  <string>${WIDGET_PROFILE_NAME}</string>
               </dict>
           </dict>
           </plist>

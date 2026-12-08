@@ -32,6 +32,7 @@ targets:
       - path: IoniqTelemetry
         excludes:
           - "Resources/IoniqTelemetry.storekit"
+      - path: IoniqTelemetryWidgets/TelemetryActivityAttributes.swift
     configFiles:
       Debug: Secrets.xcconfig
       Debug-CarPlay: Secrets.xcconfig
@@ -57,6 +58,8 @@ targets:
           CODE_SIGN_IDENTITY: "Apple Distribution"
           PROVISIONING_PROFILE_SPECIFIER: "$(PROFILE_NAME)"
     dependencies:
+      - target: IoniqTelemetryWidgets
+        embed: true
       - package: CoreOBD
       - package: CoreDomain
       - package: CorePersistence
@@ -72,6 +75,28 @@ targets:
       - sdk: Charts.framework
       - sdk: Speech.framework
       - sdk: AVFoundation.framework
+  IoniqTelemetryWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: IoniqTelemetryWidgets
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: 1
+        INFOPLIST_FILE: IoniqTelemetryWidgets/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.fmz.IoniqTelemetry.Widgets
+        SKIP_INSTALL: YES
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "$(WIDGET_PROFILE_NAME)"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework
   IoniqTelemetryTests:
     type: bundle.unit-test
     platform: iOS

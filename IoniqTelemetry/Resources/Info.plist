@@ -33,9 +33,8 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<!-- Disabled until a WidgetKit extension target ships an ActivityConfiguration -->
 	<key>NSSupportsLiveActivities</key>
-	<false/>
+	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>IONIQ Telemetry uses your local network to connect to Wi-Fi OBD-II adapters.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

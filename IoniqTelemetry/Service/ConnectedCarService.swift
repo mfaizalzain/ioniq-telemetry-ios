@@ -442,11 +442,18 @@ final class ConnectedCarService {
     private func startLiveActivity() {
         lastLiveActivityAt = .distantPast
         let soc = lastTelemetry.socDisplay ?? lastTelemetry.socBms
+        let prefs = services.userPreferences
+        let vehicleName = prefs.customVehicleName ?? Ioniq5Constants.vehicleNameFor(prefs.activeProfileId)
+        let eta = liveActivityChargeEta(soc: soc, powerKw: lastTelemetry.powerKw, isCharging: lastTelemetry.isCharging)
         TelemetryLiveActivity.start(
-            vehicleName: services.userPreferences.customVehicleName ?? "IONIQ 5",
+            vehicleName: vehicleName,
             soc: Double(soc ?? 0),
             rangeKm: nominalRange(soc: soc),
-            isCharging: lastTelemetry.isCharging
+            isCharging: lastTelemetry.isCharging,
+            powerKw: lastTelemetry.powerKw.map(Double.init),
+            chargeEtaMinutes: eta?.minutes,
+            chargeTargetSoc: eta?.targetSoc,
+            useImperial: prefs.unitSystem == .imperial
         )
     }
 
@@ -459,11 +466,38 @@ final class ConnectedCarService {
         lastLiveActivitySoc = soc
         lastLiveActivityCharging = telemetry.isCharging
         lastLiveActivityAt = Date()
+        let eta = liveActivityChargeEta(soc: soc, powerKw: telemetry.powerKw, isCharging: telemetry.isCharging)
         TelemetryLiveActivity.update(
             soc: Double(soc ?? 0),
             rangeKm: nominalRange(soc: soc),
-            isCharging: telemetry.isCharging
+            isCharging: telemetry.isCharging,
+            powerKw: telemetry.powerKw.map(Double.init),
+            chargeEtaMinutes: eta?.minutes,
+            chargeTargetSoc: eta?.targetSoc,
+            useImperial: services.userPreferences.unitSystem == .imperial
         )
+    }
+
+    /// Estimated minutes to 80% SOC (or 100% once at/above 80%) while charging.
+    private func liveActivityChargeEta(
+        soc: Float?,
+        powerKw: Float?,
+        isCharging: Bool
+    ) -> (minutes: Int, targetSoc: Int)? {
+        guard isCharging, let soc, soc < 100 else { return nil }
+        let target: Float = soc < 80 ? 80 : 100
+        let usable = Ioniq5RoutingConstants.usableKwhForProfile(
+            services.userPreferences.activeProfileId,
+            customKwh: services.userPreferences.customUsableBatteryKwh
+        )
+        guard let minutes = CarPlayMetrics.chargeMinutes(
+            socPercent: soc,
+            powerKw: powerKw.map(abs),
+            usableKwh: usable,
+            isCharging: true,
+            targetSocPercent: target
+        ), minutes > 0 else { return nil }
+        return (minutes, Int(target))
     }
 
     /// Nominal mixed-driving range from the current SOC — the same figure the

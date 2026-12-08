@@ -4,19 +4,11 @@ import Foundation
 private let log = Logger(subsystem: "com.fmz.ioniqtelemetry", category: "liveactivity")
 
 
-/// Live Activity content: SOC, range, charging state — glanceable on the lock
-/// screen / Dynamic Island while a drive or charge is in progress (feature
-/// suggestion #2). Started when the adapter connects, updated on meaningful
-/// changes, ended on disconnect.
-struct TelemetryActivityAttributes: ActivityAttributes {
-    public struct ContentState: Codable, Hashable {
-        var socPercent: Double
-        var rangeKm: Double
-        var isCharging: Bool
-    }
-    var vehicleName: String
-}
-
+/// Live Activity lifecycle: SOC, range, charging state, and power — glanceable
+/// on the Lock Screen and Dynamic Island while a drive or charge is in progress.
+/// Started when the adapter connects, updated on meaningful changes, ended on
+/// disconnect. `TelemetryActivityAttributes` lives in the shared
+/// `IoniqTelemetryWidgets/TelemetryActivityAttributes.swift` file.
 @MainActor
 enum TelemetryLiveActivity {
     private static var activeId: String?
@@ -32,11 +24,26 @@ enum TelemetryLiveActivity {
         }
     }
 
-    static func start(vehicleName: String, soc: Double, rangeKm: Double, isCharging: Bool) {
+    static func start(
+        vehicleName: String,
+        soc: Double,
+        rangeKm: Double,
+        isCharging: Bool,
+        powerKw: Double? = nil,
+        chargeEtaMinutes: Int? = nil,
+        chargeTargetSoc: Int? = nil,
+        useImperial: Bool = false
+    ) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
         let state = TelemetryActivityAttributes.ContentState(
-            socPercent: soc, rangeKm: rangeKm, isCharging: isCharging
+            socPercent: soc,
+            rangeKm: rangeKm,
+            isCharging: isCharging,
+            powerKw: powerKw,
+            chargeEtaMinutes: chargeEtaMinutes,
+            chargeTargetSoc: chargeTargetSoc,
+            useImperial: useImperial
         )
         let content = ActivityContent(state: state, staleDate: nil)
 
@@ -61,7 +68,15 @@ enum TelemetryLiveActivity {
         }
 
         guard activeId == nil else {
-            update(soc: soc, rangeKm: rangeKm, isCharging: isCharging)
+            update(
+                soc: soc,
+                rangeKm: rangeKm,
+                isCharging: isCharging,
+                powerKw: powerKw,
+                chargeEtaMinutes: chargeEtaMinutes,
+                chargeTargetSoc: chargeTargetSoc,
+                useImperial: useImperial
+            )
             return
         }
 
@@ -81,7 +96,15 @@ enum TelemetryLiveActivity {
         }
     }
 
-    static func update(soc: Double, rangeKm: Double, isCharging: Bool) {
+    static func update(
+        soc: Double,
+        rangeKm: Double,
+        isCharging: Bool,
+        powerKw: Double? = nil,
+        chargeEtaMinutes: Int? = nil,
+        chargeTargetSoc: Int? = nil,
+        useImperial: Bool = false
+    ) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         guard let id = activeId else { return }
         let existing = Activity<TelemetryActivityAttributes>.activities
@@ -90,7 +113,13 @@ enum TelemetryLiveActivity {
             return
         }
         let state = TelemetryActivityAttributes.ContentState(
-            socPercent: soc, rangeKm: rangeKm, isCharging: isCharging
+            socPercent: soc,
+            rangeKm: rangeKm,
+            isCharging: isCharging,
+            powerKw: powerKw,
+            chargeEtaMinutes: chargeEtaMinutes,
+            chargeTargetSoc: chargeTargetSoc,
+            useImperial: useImperial
         )
         let content = ActivityContent(state: state, staleDate: nil)
         Task {
