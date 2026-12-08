@@ -1,9 +1,15 @@
 import CoreDomain
 import SwiftUI
 
+/// Device-local display preferences stored in `UserDefaults`.
+enum DisplayPreferences {
+    static let keepScreenAwakeKey = "display.keepScreenAwake"
+}
+
 /// Units and appearance settings merged into one "Display" section.
 struct DisplaySection: View {
     let viewModel: SettingsViewModel
+    @AppStorage(DisplayPreferences.keepScreenAwakeKey) private var keepScreenAwake = false
 
     var body: some View {
         Section("Display") {
@@ -25,6 +31,16 @@ struct DisplaySection: View {
                 Text("Dark").tag(ThemeMode.dark)
             }
             .pickerStyle(.segmented)
+
+            Toggle(isOn: $keepScreenAwake) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Keep screen awake")
+                    Text("Prevents auto-lock while viewing the dashboard and connected to your adapter.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.appAccent)
 
             // iOS has no in-app language API: an app may not set its own language, and
             // the only supported switch is the per-app language row iOS shows in

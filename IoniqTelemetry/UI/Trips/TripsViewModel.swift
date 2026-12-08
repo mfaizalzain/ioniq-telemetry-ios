@@ -11,6 +11,22 @@ import Foundation
 @MainActor
 final class TripsViewModel {
 
+    enum TripFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case longDrives = "Long drives"
+        case withNotes = "With notes"
+
+        var id: String { rawValue }
+    }
+
+    enum ChargeFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case dc = "DC fast"
+        case ac = "AC"
+
+        var id: String { rawValue }
+    }
+
     struct MonthGroup: Identifiable {
         let id: String
         let title: String
@@ -26,6 +42,9 @@ final class TripsViewModel {
     private(set) var aiKey: String?
     private(set) var aiProvider = AiProvider.gemini
     private(set) var aiFeaturesEnabled = true
+    var searchText: String = ""
+    var tripFilter: TripFilter = .all
+    var chargeFilter: ChargeFilter = .all
 
     /// Vehicle baseline efficiency in kWh/100km. Derived from recent trips when data
     /// is available, or nil before enough data exists.
@@ -98,8 +117,30 @@ final class TripsViewModel {
         }
     }
 
+    var filteredTrips: [TripEntity] {
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trips.filter { trip in
+            switch tripFilter {
+            case .all:
+                break
+            case .longDrives:
+                guard trip.distanceKm >= 50 else { return false }
+            case .withNotes:
+                guard let note = trip.note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return false
+                }
+            }
+            guard !needle.isEmpty else { return true }
+            if let note = trip.note, note.localizedCaseInsensitiveContains(needle) {
+                return true
+            }
+            let dateText = trip.startTime.formatted(date: .abbreviated, time: .shortened)
+            return dateText.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
     var monthGroups: [MonthGroup] {
-        Dictionary(grouping: trips) { Self.monthKeyFormatter.string(from: $0.startTime) }
+        Dictionary(grouping: filteredTrips) { Self.monthKeyFormatter.string(from: $0.startTime) }
             .sorted { $0.key > $1.key }
             .compactMap { key, value in
                 guard let first = value.first else { return nil }
@@ -109,6 +150,31 @@ final class TripsViewModel {
                     trips: value.sorted { $0.startTime > $1.startTime }
                 )
             }
+    }
+
+    var filteredChargeSessions: [ChargeSessionEntity] {
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return chargeSessions.filter { session in
+            let isDC = session.chargeType.localizedCaseInsensitiveContains("DC")
+            switch chargeFilter {
+            case .all: break
+            case .dc: guard isDC else { return false }
+            case .ac: guard !isDC else { return false }
+            }
+            guard !needle.isEmpty else { return true }
+            if session.chargeType.localizedCaseInsensitiveContains(needle) {
+                return true
+            }
+            let dateText = session.startTime.formatted(date: .abbreviated, time: .shortened)
+            return dateText.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    func temperature(_ celsius: Float?) -> String {
+        guard let celsius else { return "—" }
+        return unitSystem == .imperial
+            ? String(format: "%.0f°F", celsius * 9 / 5 + 32)
+            : String(format: "%.0f°C", celsius)
     }
 
     // MARK: - Mutations

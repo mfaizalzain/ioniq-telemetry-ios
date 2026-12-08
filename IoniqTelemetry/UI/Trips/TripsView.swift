@@ -28,6 +28,9 @@ struct TripsView: View {
     @State private var pendingDelete: DeleteTarget?
     @State private var tab: HistoryTab = .trips
     @State private var selectedTripId: String?
+    @State private var selectedSessionId: String?
+    @State private var deleteFeedbackCount = 0
+    @State private var undoFeedbackCount = 0
 
     var body: some View {
         Group {
@@ -52,14 +55,23 @@ struct TripsView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Color.appBackground)
                         }
+                    } else if let viewModel {
+                        if let session = selectedSession(in: viewModel) {
+                            ChargeSessionDetailView(session: session, viewModel: viewModel)
+                                .id(session.id)
+                        } else {
+                            ContentUnavailableView(
+                                "Select a Charge Session",
+                                systemImage: "bolt.car.fill",
+                                description: Text("Choose a charging session from the list to view energy added, power curve summary, and thermal stats.")
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.appBackground)
+                        }
                     } else {
-                        ContentUnavailableView(
-                            "Charging History",
-                            systemImage: "bolt.car.fill",
-                            description: Text("Charging sessions appear in the sidebar list.")
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.appBackground)
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.appBackground)
                     }
                 }
             } else {
@@ -75,7 +87,10 @@ struct TripsView: View {
                 UndoBar(
                     token: viewModel.undoToken,
                     message: "Trip deleted",
-                    onUndo: { viewModel.undoDelete() },
+                    onUndo: {
+                        undoFeedbackCount += 1
+                        viewModel.undoDelete()
+                    },
                     onDismiss: { viewModel.dismissUndo() }
                 )
                 .padding(.horizontal)
@@ -93,6 +108,7 @@ struct TripsView: View {
                     primaryButton: .destructive(Text("Delete")) {
                         if case .trip(let trip) = target {
                             if selectedTripId == trip.id { selectedTripId = nil }
+                            deleteFeedbackCount += 1
                             viewModel?.delete(trip)
                         }
                     },
@@ -103,26 +119,42 @@ struct TripsView: View {
                     title: Text("Delete this charge session?"),
                     message: Text("This can't be undone."),
                     primaryButton: .destructive(Text("Delete")) {
-                        if case .session(let session) = target { viewModel?.deleteChargeSession(session) }
+                        if case .session(let session) = target {
+                            if selectedSessionId == session.id { selectedSessionId = nil }
+                            deleteFeedbackCount += 1
+                            viewModel?.deleteChargeSession(session)
+                        }
                     },
                     secondaryButton: .cancel()
                 )
             }
         }
+        .sensoryFeedback(.warning, trigger: deleteFeedbackCount)
+        .sensoryFeedback(.success, trigger: undoFeedbackCount)
         .task {
             if viewModel == nil { viewModel = TripsViewModel(services: services) }
             viewModel?.refresh()
             if selectedTripId == nil {
                 selectedTripId = viewModel?.trips.first?.id
             }
+            if selectedSessionId == nil {
+                selectedSessionId = viewModel?.chargeSessions.first?.id
+            }
         }
     }
 
     private func selectedTrip(in viewModel: TripsViewModel) -> TripEntity? {
-        if let id = selectedTripId, let match = viewModel.trips.first(where: { $0.id == id }) {
+        if let id = selectedTripId, let match = viewModel.filteredTrips.first(where: { $0.id == id }) {
             return match
         }
-        return viewModel.trips.first
+        return viewModel.filteredTrips.first
+    }
+
+    private func selectedSession(in viewModel: TripsViewModel) -> ChargeSessionEntity? {
+        if let id = selectedSessionId, let match = viewModel.filteredChargeSessions.first(where: { $0.id == id }) {
+            return match
+        }
+        return viewModel.filteredChargeSessions.first
     }
 
     @ViewBuilder
@@ -137,6 +169,8 @@ struct TripsView: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal)
                     .padding(.bottom, 8)
+
+                    filterChips(viewModel)
 
                     if let errorMessage = viewModel.errorMessage {
                         HStack(spacing: 8) {
@@ -166,12 +200,16 @@ struct TripsView: View {
                     case .trips:
                         if viewModel.trips.isEmpty {
                             EmptyTripsView()
+                        } else if viewModel.filteredTrips.isEmpty {
+                            ContentUnavailableView.search(text: viewModel.searchText)
                         } else {
                             tripList(viewModel)
                         }
                     case .charging:
                         if viewModel.chargeSessions.isEmpty {
                             EmptyChargeHistoryView()
+                        } else if viewModel.filteredChargeSessions.isEmpty {
+                            ContentUnavailableView.search(text: viewModel.searchText)
                         } else {
                             chargeList(viewModel)
                         }
@@ -182,6 +220,61 @@ struct TripsView: View {
             }
         }
         .background(Color.appBackground)
+        .searchable(
+            text: Binding(
+                get: { viewModel?.searchText ?? "" },
+                set: { viewModel?.searchText = $0 }
+            ),
+            prompt: tab == .trips ? "Search notes or dates" : "Search charging sessions"
+        )
+    }
+
+    @ViewBuilder
+    private func filterChips(_ viewModel: TripsViewModel) -> some View {
+        let hasItems = tab == .trips ? !viewModel.trips.isEmpty : !viewModel.chargeSessions.isEmpty
+        if hasItems {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if tab == .trips {
+                        ForEach(TripsViewModel.TripFilter.allCases) { filter in
+                            let selected = viewModel.tripFilter == filter
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    viewModel.tripFilter = filter
+                                }
+                            } label: {
+                                Text(filter.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(selected ? Color.appAccent : Color.appSurface, in: Capsule())
+                                    .foregroundStyle(selected ? Color.appOnAccent : Color.appOnSurface)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        ForEach(TripsViewModel.ChargeFilter.allCases) { filter in
+                            let selected = viewModel.chargeFilter == filter
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    viewModel.chargeFilter = filter
+                                }
+                            } label: {
+                                Text(filter.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(selected ? Color.appAccent : Color.appSurface, in: Capsule())
+                                    .foregroundStyle(selected ? Color.appOnAccent : Color.appOnSurface)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            }
+        }
     }
 
     private func tripList(_ viewModel: TripsViewModel) -> some View {
@@ -237,17 +330,38 @@ struct TripsView: View {
 
     private func chargeList(_ viewModel: TripsViewModel) -> some View {
         List {
-            ForEach(viewModel.chargeSessions, id: \.id) { session in
-                ChargeSessionCard(session: session, viewModel: viewModel)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            pendingDelete = .session(session)
+            ForEach(viewModel.filteredChargeSessions, id: \.id) { session in
+                Group {
+                    if horizontalSizeClass == .regular {
+                        Button {
+                            selectedSessionId = session.id
                         } label: {
-                            Label("Delete", systemImage: "trash")
+                            ChargeSessionCard(session: session, viewModel: viewModel)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .listRowBackground(
+                            selectedSession(in: viewModel)?.id == session.id
+                                ? Color.appAccent.opacity(0.14)
+                                : Color.appSurface
+                        )
+                    } else {
+                        NavigationLink {
+                            ChargeSessionDetailView(session: session, viewModel: viewModel)
+                        } label: {
+                            ChargeSessionCard(session: session, viewModel: viewModel)
+                        }
+                        .listRowBackground(Color.appSurface)
                     }
+                }
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) {
+                        pendingDelete = .session(session)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
             }
-            .listRowBackground(Color.appSurface)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -280,6 +394,7 @@ struct TripSummaryHeader: View {
                 .ioniqStatLabel()
             Text(value)
                 .font(.system(size: 15, weight: .semibold))
+                .monospacedDigit()
                 .minimumScaleFactor(0.7)
                 .lineLimit(1)
         }
@@ -348,6 +463,7 @@ struct TripCard: View {
                 .ioniqStatLabel()
             Text(value)
                 .font(.system(size: 14, weight: .semibold))
+                .monospacedDigit()
                 .minimumScaleFactor(0.7)
                 .lineLimit(1)
         }
@@ -427,6 +543,7 @@ struct ChargeSessionCard: View {
                 .ioniqStatLabel()
             Text(value)
                 .font(.system(size: 14, weight: .semibold))
+                .monospacedDigit()
                 .minimumScaleFactor(0.7)
                 .lineLimit(1)
         }
@@ -464,6 +581,7 @@ struct SocBar: View {
                 Text(endSoc.map { String(format: "%.0f%%", $0) } ?? "—")
             }
             .font(.ioniqCaption)
+            .monospacedDigit()
             .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .ignore)
@@ -471,6 +589,146 @@ struct SocBar: View {
         .accessibilityValue(
             "From \(Int(startSoc)) percent to \(endSoc.map { "\(Int($0)) percent" } ?? "unknown")"
         )
+    }
+}
+
+// MARK: - Charge Session Detail
+
+/// Detail view for one logged charge session — shown in the NavigationSplitView
+/// trailing pane on regular-width displays and pushed via NavigationLink on iPhone.
+struct ChargeSessionDetailView: View {
+    let session: ChargeSessionEntity
+    let viewModel: TripsViewModel
+
+    private var isDC: Bool { session.chargeType.localizedCaseInsensitiveContains("DC") }
+
+    private var socGain: Int? {
+        guard let end = session.endSoc, end >= session.startSoc else { return nil }
+        return Int((end - session.startSoc).rounded())
+    }
+
+    private var curveSustainabilityPercent: Int? {
+        guard session.peakPowerKw > 0, session.avgPowerKw > 0 else { return nil }
+        return min(100, Int(((session.avgPowerKw / session.peakPowerKw) * 100).rounded()))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                headerCard
+                metricsCard
+                socCard
+                if session.packTempStartC != nil || curveSustainabilityPercent != nil {
+                    insightsCard
+                }
+            }
+            .padding(.vertical)
+        }
+        .background(Color.appBackground)
+        .navigationTitle(isDC ? "DC Fast Charge" : "AC Charge")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var headerCard: some View {
+        HStack(spacing: 14) {
+            Image(systemName: isDC ? "bolt.fill" : "powerplug.fill")
+                .font(.title2)
+                .foregroundStyle(Color.appGreen)
+                .frame(width: 48, height: 48)
+                .background(Color.appGreen.opacity(0.15), in: Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(session.startTime, format: .dateTime.weekday(.wide).month().day().hour().minute())
+                    .font(.headline)
+                if let end = session.endTime {
+                    Text("Ended \(end.formatted(date: .omitted, time: .shortened)) · \(viewModel.duration(session))")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Session in progress")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.appGreen)
+                }
+            }
+            Spacer()
+        }
+        .cardStyle(.primary)
+    }
+
+    private var metricsCard: some View {
+        AdaptiveMetricsGrid(minimumItemWidth: 150, spacing: 8, minColumns: 2, maxColumns: 4) {
+            MetricTile(
+                icon: "battery.100percent.bolt",
+                label: "ENERGY ADDED",
+                value: String(format: "+%.1f kWh", session.energyAddedKwh),
+                valueColor: .appGreen
+            )
+            MetricTile(
+                icon: "bolt.fill",
+                label: "PEAK POWER",
+                value: String(format: "%.1f kW", session.peakPowerKw),
+                valueColor: .appAccent
+            )
+            MetricTile(
+                icon: "gauge.with.dots.needle.50percent",
+                label: "AVG POWER",
+                value: String(format: "%.1f kW", session.avgPowerKw)
+            )
+            MetricTile(
+                icon: "clock.fill",
+                label: "DURATION",
+                value: viewModel.duration(session)
+            )
+        }
+        .cardStyle(.primary)
+    }
+
+    private var socCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("STATE OF CHARGE")
+                    .font(.ioniqCaption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .ioniqStatLabel()
+                Spacer()
+                if let socGain {
+                    Text("+\(socGain)%")
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.appGreen)
+                }
+            }
+            SocBar(startSoc: session.startSoc, endSoc: session.endSoc)
+        }
+        .cardStyle(.primary)
+    }
+
+    private var insightsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SESSION CONDITIONS")
+                .font(.ioniqCaption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .ioniqStatLabel()
+
+            if let startTemp = session.packTempStartC {
+                LabeledContent("Pack temperature at start") {
+                    Text(viewModel.temperature(startTemp))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.packTemp(Int(startTemp.rounded())))
+                }
+                .font(.subheadline)
+            }
+
+            if let sustainability = curveSustainabilityPercent {
+                LabeledContent("Average / peak power ratio") {
+                    Text("\(sustainability)%")
+                        .monospacedDigit()
+                        .foregroundStyle(Color.appOnSurface)
+                }
+                .font(.subheadline)
+            }
+        }
+        .cardStyle(.primary)
     }
 }
 

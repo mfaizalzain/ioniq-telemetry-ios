@@ -3,6 +3,7 @@ import CorePersistence
 import CoreDomain
 import CoreRouting
 import CoreUI
+import MapKit
 import SwiftUI
 
 struct PlanView: View {
@@ -22,6 +23,7 @@ struct PlanView: View {
     @State private var searchTarget: SlotTarget?
     @State private var contentWidth: CGFloat = 0
     @State private var divisionGap: CGFloat = 16
+    @State private var goTapCount = 0
 
     var body: some View {
         let twoColumn = AdaptiveLayout.usesTwoColumns(
@@ -50,6 +52,9 @@ struct PlanView: View {
                                     onStartDrive: startDrive,
                                     onActivateSlot: { searchTarget = SlotTarget(slot: $0) }
                                 )
+                                if let plan = viewModel.plan {
+                                    PlanRouteMapCard(plan: plan, routePoints: viewModel.routePoints)
+                                }
                                 Spacer(minLength: 40)
                             }
                             .frame(maxWidth: .infinity, alignment: .top)
@@ -83,6 +88,7 @@ struct PlanView: View {
                             )
 
                             if let plan = viewModel.plan {
+                                PlanRouteMapCard(plan: plan, routePoints: viewModel.routePoints)
                                 ItineraryTimeline(plan: plan, viewModel: viewModel, showSaveTrip: $showSaveTrip, onNavigate: startDrive)
                             }
 
@@ -167,10 +173,12 @@ struct PlanView: View {
                 tripName = viewModel?.defaultTripName ?? ""
             }
         }
-        .sheet(isPresented: $showSaveTrip) {
-            SaveTripSheet(viewModel: viewModel, tripName: $tripName, showSaveTrip: $showSaveTrip)
-                .presentationDetents([.height(200)])
-        }
+            .sheet(isPresented: $showSaveTrip) {
+                SaveTripSheet(viewModel: viewModel, tripName: $tripName, showSaveTrip: $showSaveTrip)
+                    .presentationDetents([.height(200)])
+            }
+            .sensoryFeedback(.success, trigger: viewModel?.plan?.generatedAt)
+            .sensoryFeedback(.impact(weight: .medium), trigger: goTapCount)
     }
 
     /// Quick-access prompts that appear below the AI input field when empty.
@@ -181,6 +189,7 @@ struct PlanView: View {
     /// tracking should run (it bills Google Places per request); otherwise the
     /// drive starts straight away.
     private func startDrive() {
+        goTapCount += 1
         let hasGoogleKey = !(services.userPreferences.googleMapsApiKey ?? "").isEmpty
         guard vehicleConnected,
               services.isPro,
@@ -556,6 +565,104 @@ private struct SlotRow: View {
     private var hasValue: Bool {
         let endpoint = viewModel.endpoint(for: slot)
         return endpoint.selected != nil || !endpoint.query.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+}
+
+// MARK: - Route map preview
+
+private struct PlanRouteMapCard: View {
+    let plan: TripPlan
+    let routePoints: [LatLon]
+
+    @State private var expanded = false
+
+    private var coordinates: [CLLocationCoordinate2D] {
+        if routePoints.count > 1 {
+            return routePoints.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+        }
+        return [
+            CLLocationCoordinate2D(latitude: plan.origin.lat, longitude: plan.origin.lon),
+            CLLocationCoordinate2D(latitude: plan.destination.lat, longitude: plan.destination.lon)
+        ]
+    }
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: "map.fill")
+                        .font(.ioniqCaption)
+                        .foregroundStyle(Color.appAccent)
+                    Text("ROUTE PREVIEW")
+                        .font(.ioniqCaption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .ioniqStatLabel()
+                    Spacer()
+                    Button {
+                        withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
+                    } label: {
+                        Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "Collapse route map" : "Expand route map")
+                }
+
+                Map {
+                    MapPolyline(coordinates: coordinates)
+                        .stroke(Color.appAccent, lineWidth: 4)
+
+                    Marker(
+                        "Start",
+                        systemImage: "flag.fill",
+                        coordinate: CLLocationCoordinate2D(latitude: plan.origin.lat, longitude: plan.origin.lon)
+                    )
+                    .tint(Color.appGreen)
+
+                    ForEach(Array(plan.userWaypoints.enumerated()), id: \.offset) { _, waypoint in
+                        Marker(
+                            waypoint.name,
+                            systemImage: "mappin",
+                            coordinate: CLLocationCoordinate2D(latitude: waypoint.location.lat, longitude: waypoint.location.lon)
+                        )
+                        .tint(.secondary)
+                    }
+
+                    ForEach(Array(plan.stops.enumerated()), id: \.element.charger.id) { index, stop in
+                        Annotation(
+                            stop.charger.name,
+                            coordinate: CLLocationCoordinate2D(latitude: stop.charger.lat, longitude: stop.charger.lon)
+                        ) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.caption2.weight(.bold))
+                                Text("\(index + 1) · \(Int(stop.arrivalSoc.rounded()))→\(Int(stop.departureSoc.rounded()))%")
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.appAmber, in: Capsule())
+                            .foregroundStyle(Color.appBackground)
+                            .shadow(radius: 2)
+                        }
+                    }
+
+                    Marker(
+                        "Arrive \(Int(plan.arrivalSoc.rounded()))%",
+                        systemImage: "flag.checkered",
+                        coordinate: CLLocationCoordinate2D(latitude: plan.destination.lat, longitude: plan.destination.lon)
+                    )
+                    .tint(Color.appAccent)
+                }
+                .id(plan.generatedAt)
+                .frame(height: expanded ? 360 : 210)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .accessibilityLabel("Planned route map with \(plan.stops.count) charging stops")
+            }
+        }
+        .backgroundStyle(.ultraThinMaterial)
     }
 }
 

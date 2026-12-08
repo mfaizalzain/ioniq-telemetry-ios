@@ -21,6 +21,7 @@ final class DashboardViewModel {
     private(set) var aiProvider = AiProvider.gemini
     private(set) var aiFeaturesEnabled = true
     private(set) var recentTrips: [TripEntity] = []
+    private(set) var isReconnecting = false
 
     private let thermalAdvisor = ThermalAdvisor()
     private let services: AppServices
@@ -156,6 +157,24 @@ final class DashboardViewModel {
     }
 
     var hasData: Bool { connectionState == .connected }
+
+    var hasSavedAdapter: Bool { services.hasSavedAdapter }
+
+    /// Reconnects to the saved OBD adapter directly from the dashboard without
+    /// requiring a trip to the Settings tab.
+    func reconnectSavedAdapter() async {
+        guard !isReconnecting else { return }
+        let prefs = services.preferences.currentPreferences
+        guard let address = prefs.lastObdDeviceAddress, !address.isEmpty else { return }
+        isReconnecting = true
+        defer { isReconnecting = false }
+        _ = await services.connect(to: ObdDevice(
+            name: prefs.lastObdDeviceName ?? "OBD Adapter",
+            address: address,
+            type: ObdDeviceType(rawValue: prefs.lastObdTransportType ?? "") ?? .ble,
+            isPaired: true
+        ))
+    }
 
     /// True once any real sample has landed. Separates "never connected, every tile
     /// is an em dash" from "connected earlier, these are the last readings" — the

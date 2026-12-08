@@ -12,6 +12,9 @@ public struct MetricTile: View {
     private let value: String
     private let valueColor: Color
     private let badge: String?
+    private let detail: String?
+
+    @State private var showDetail = false
 
     /// - Parameters:
     ///   - icon: SF Symbol name (e.g. "bolt.fill").
@@ -19,21 +22,64 @@ public struct MetricTile: View {
     ///   - value: Formatted value string (e.g. "45.2 kW").
     ///   - valueColor: Color for the value text (defaults to onSurface).
     ///   - badge: Optional pill badge text shown next to the label (e.g. "REGEN").
+    ///   - detail: Optional short explanation shown in a compact popover when the tile is tapped.
     public init(
         icon: String,
         label: String,
         value: String,
         valueColor: Color = .appOnSurface,
-        badge: String? = nil
+        badge: String? = nil,
+        detail: String? = nil
     ) {
         self.icon = icon
         self.label = label
         self.value = value
         self.valueColor = valueColor
         self.badge = badge
+        self.detail = detail
     }
 
     public var body: some View {
+        Group {
+            if let detail {
+                Button {
+                    showDetail = true
+                } label: {
+                    tileContent
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showDetail) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: icon)
+                                .foregroundStyle(Color.appAccent)
+                            Text(label)
+                                .ioniqStatLabel()
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(value)
+                            .font(.ioniqTitle)
+                            .monospacedDigit()
+                            .foregroundStyle(valueColor)
+                        Text(detail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: 260, alignment: .leading)
+                    .presentationCompactAdaptation(.popover)
+                }
+                .accessibilityHint("Double tap for threshold details")
+            } else {
+                tileContent
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label): \(value)")
+    }
+
+    private var tileContent: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
@@ -55,6 +101,9 @@ public struct MetricTile: View {
             }
             Text(value)
                 .font(.ioniqTitle)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.25), value: value)
                 .foregroundStyle(valueColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -62,8 +111,7 @@ public struct MetricTile: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label): \(value)")
+        .contentShape(Rectangle())
     }
 }
 

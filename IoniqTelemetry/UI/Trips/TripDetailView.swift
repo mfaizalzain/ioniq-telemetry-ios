@@ -104,6 +104,7 @@ struct TripDetailView: View {
                 ShareSheet(items: [shareImage])
             }
         }
+        .sensoryFeedback(.selection, trigger: selectedSample?.timestamp)
         .task {
             samples = viewModel.samples(for: trip)
             note = trip.note ?? ""
@@ -234,6 +235,7 @@ struct TripDetailView: View {
                 .ioniqStatLabel()
             Text(value)
                 .font(.system(size: 14, weight: .semibold))
+                .monospacedDigit()
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
         }
@@ -305,6 +307,7 @@ private struct DriveAnalyticsCard: View {
                 .ioniqStatLabel()
             Text(value)
                 .font(.system(size: 14, weight: .semibold))
+                .monospacedDigit()
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
         }
@@ -346,6 +349,7 @@ private struct TraceChart: View {
                     if let currentScrubberValue {
                         Text(String(format: "%.1f \(unit)", currentScrubberValue))
                             .font(.caption.weight(.bold))
+                            .monospacedDigit()
                             .foregroundStyle(Color.appAccent)
                     }
                 }

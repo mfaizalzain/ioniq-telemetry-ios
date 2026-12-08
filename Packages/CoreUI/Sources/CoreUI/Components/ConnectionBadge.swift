@@ -20,6 +20,13 @@ public enum ConnectionState: String, Sendable {
         }
     }
 
+    public var isTransitioning: Bool {
+        switch self {
+        case .scanning, .connecting, .initializing: return true
+        case .connected, .error, .offline: return false
+        }
+    }
+
     /// Maps the OBD stack's state onto the badge vocabulary, so every surface
     /// (dashboard, settings, CarPlay) labels the link identically.
     public init(_ obd: ObdConnectionState) {
@@ -46,19 +53,52 @@ public struct ConnectionBadge: View {
         case plain
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPulsing = false
+
     private let state: ConnectionState
     private let style: Style
+    private let onTap: (() -> Void)?
 
-    public init(state: ConnectionState, style: Style = .pill) {
+    public init(state: ConnectionState, style: Style = .pill, onTap: (() -> Void)? = nil) {
         self.state = state
         self.style = style
+        self.onTap = onTap
     }
 
     public var body: some View {
+        Group {
+            if let onTap {
+                Button(action: onTap) {
+                    badgeContent
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(state == .connected ? "Opens adapter settings" : "Attempts to reconnect")
+            } else {
+                badgeContent
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Connection: \(state.rawValue)")
+        .accessibilityAddTraits(onTap != nil ? .isButton : [])
+    }
+
+    private var badgeContent: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(state.color)
-                .frame(width: 8, height: 8)
+            ZStack {
+                if state.isTransitioning && !reduceMotion {
+                    Circle()
+                        .fill(state.color.opacity(0.35))
+                        .frame(width: 14, height: 14)
+                        .scaleEffect(isPulsing ? 1.3 : 0.7)
+                        .opacity(isPulsing ? 0 : 0.8)
+                }
+                Circle()
+                    .fill(state.color)
+                    .frame(width: 8, height: 8)
+            }
+            .frame(width: 10, height: 10)
+
             Text(state.rawValue)
                 .font(.ioniqCaption.weight(.medium))
                 .foregroundStyle(Color.appOnSurface)
@@ -71,8 +111,20 @@ public struct ConnectionBadge: View {
                 Capsule().fill(Color.appSurface)
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Connection: \(state.rawValue)")
+        .contentShape(Capsule())
+        .onAppear { updatePulse() }
+        .onChange(of: state.isTransitioning) { _, _ in updatePulse() }
+    }
+
+    private func updatePulse() {
+        guard state.isTransitioning && !reduceMotion else {
+            isPulsing = false
+            return
+        }
+        isPulsing = false
+        withAnimation(.easeOut(duration: 1.1).repeatForever(autoreverses: false)) {
+            isPulsing = true
+        }
     }
 }
 

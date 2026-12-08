@@ -5,6 +5,7 @@ import SwiftUI
 struct DashboardView: View {
     @Environment(AppServices.self) private var services
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage(DisplayPreferences.keepScreenAwakeKey) private var keepScreenAwake = false
     @State private var viewModel: DashboardViewModel?
     @State private var showAiAssistant = false
     @State private var contentWidth: CGFloat = 0
@@ -47,7 +48,9 @@ struct DashboardView: View {
                             }
                             .accessibilityLabel("AI Assistant")
 
-                            ConnectionBadge(state: ConnectionState(viewModel.connectionState), style: .plain)
+                            ConnectionBadge(state: ConnectionState(viewModel.connectionState), style: .plain) {
+                                handleConnectionTap(viewModel)
+                            }
                         }
                     }
                 }
@@ -73,7 +76,27 @@ struct DashboardView: View {
         .task {
             if viewModel == nil { viewModel = DashboardViewModel(services: services) }
             viewModel?.refreshTrips()
+            updateIdleTimer()
         }
+        .onAppear { updateIdleTimer() }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onChange(of: keepScreenAwake) { _, _ in updateIdleTimer() }
+        .onChange(of: viewModel?.hasData) { _, _ in updateIdleTimer() }
+        .sensoryFeedback(.success, trigger: viewModel?.connectionState) { old, new in
+            old != .connected && new == .connected
+        }
+    }
+
+    private func handleConnectionTap(_ viewModel: DashboardViewModel) {
+        if !viewModel.hasData && viewModel.hasSavedAdapter {
+            Task { await viewModel.reconnectSavedAdapter() }
+        } else {
+            selectedTab = .settings
+        }
+    }
+
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = keepScreenAwake && (viewModel?.hasData == true)
     }
 
     private func content(_ viewModel: DashboardViewModel) -> some View {
@@ -86,7 +109,12 @@ struct DashboardView: View {
                 // Readings survive the adapter dropping, which is useful — but only
                 // if it is clear they are a snapshot rather than live.
                 if !viewModel.hasData {
-                    StaleDataBanner(lastUpdated: viewModel.lastUpdatedText)
+                    StaleDataBanner(
+                        lastUpdated: viewModel.lastUpdatedText,
+                        hasSavedAdapter: viewModel.hasSavedAdapter,
+                        isConnecting: viewModel.isReconnecting || ConnectionState(viewModel.connectionState).isTransitioning,
+                        onAction: { handleConnectionTap(viewModel) }
+                    )
                 }
 
                 if twoColumn {
@@ -108,7 +136,6 @@ struct DashboardView: View {
                     HStack(alignment: .top, spacing: max(0, divisionGap - 16)) {
                         VStack(spacing: 16) {
                             aiDigestCard(viewModel)
-                            aiAssistantCard
                         }
                         .frame(maxWidth: .infinity, alignment: .top)
 
@@ -124,7 +151,6 @@ struct DashboardView: View {
                     MetricTilesGrid(viewModel: viewModel)
                     TirePressureVisualizerCard(viewModel: viewModel)
                     aiDigestCard(viewModel)
-                    aiAssistantCard
                     if viewModel.hasData {
                         BatteryHealthReportView(viewModel: viewModel)
                     }
@@ -173,32 +199,6 @@ struct DashboardView: View {
             trips: viewModel.recentTrips
         )
     }
-
-    private var aiAssistantCard: some View {
-        Button {
-            showAiAssistant = true
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(Color.appAccent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AI Assistant")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.appOnSurface)
-                    Text("Ask questions with live vehicle context")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .cardStyle(.secondary)
-    }
 }
 
 // MARK: - Disconnected states
@@ -233,24 +233,41 @@ private struct NotConnectedView: View {
 
 private struct StaleDataBanner: View {
     let lastUpdated: String
+    let hasSavedAdapter: Bool
+    let isConnecting: Bool
+    let onAction: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(Color.appAmber)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Adapter disconnected")
                     .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.appAmber)
                 Text("Showing the last reading, \(lastUpdated).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 8)
+            Button(action: onAction) {
+                if isConnecting {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Text(hasSavedAdapter ? "Reconnect" : "Set Up")
+                        .font(.caption.weight(.semibold))
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(Color.appAccent)
+            .foregroundStyle(Color.appOnAccent)
+            .disabled(isConnecting)
         }
-        .foregroundStyle(Color.appAmber)
         .padding(12)
         .background(Color.appSurfaceVariant, in: RoundedRectangle(cornerRadius: .cornerSmall))
         .padding(.horizontal)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -258,6 +275,9 @@ private struct StaleDataBanner: View {
 
 struct BatteryHeroCard: View {
     let viewModel: DashboardViewModel
+    @ScaledMetric(relativeTo: .largeTitle) private var socFontSize: CGFloat = 52
+    @ScaledMetric(relativeTo: .title2) private var percentFontSize: CGFloat = 26
+    @ScaledMetric(relativeTo: .caption2) private var bmsFontSize: CGFloat = 11
 
     private var socPercent: Float? { viewModel.socPercent }
     private var fillFraction: Float { min(max((socPercent ?? 0) / 100, 0), 1) }
@@ -273,15 +293,19 @@ struct BatteryHeroCard: View {
     private var socReadout: some View {
         HStack(alignment: .firstTextBaseline, spacing: 1) {
             Text(socPercent.map { String(format: "%.0f", $0) } ?? "—")
-                .font(.system(size: 52, weight: .bold))
+                .font(.system(size: socFontSize, weight: .bold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.25), value: socPercent.map { Int($0.rounded()) })
                 .tracking(-1.5)
             Text("%")
-                .font(.system(size: 26, weight: .medium))
+                .font(.system(size: percentFontSize, weight: .medium))
                 .foregroundStyle(.secondary)
             // BMS raw SOC — only when it differs from displayed SOC
             if let bms = viewModel.telemetry.socBms, let display = socPercent, abs(bms - display) > 0.4 {
                 Text("BMS \(String(format: "%.1f", bms))%")
-                    .font(.system(size: 11, weight: .regular))
+                    .font(.system(size: bmsFontSize, weight: .regular))
+                    .monospacedDigit()
                     .foregroundStyle(.tertiary)
                     .padding(.leading, 4)
             }
@@ -299,6 +323,9 @@ struct BatteryHeroCard: View {
                     .imageScale(.small)
                 Text(range)
                     .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.25), value: range)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.8)
@@ -614,6 +641,9 @@ private struct ChargeCurveCard: View {
                 if let power = telemetry.powerKw {
                     Text(String(format: "%.1f kW", abs(power)))
                         .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.25), value: Int((abs(power) * 10).rounded()))
                         .foregroundStyle(Color.appGreen)
                 }
             }
@@ -766,14 +796,16 @@ struct MetricTilesGrid: View {
                     icon: "bolt.fill",
                     label: viewModel.isRegenerating ? "POWER · REGEN" : "POWER",
                     value: DashboardViewModel.format(telemetry.powerKw, unit: "kW", decimals: 1),
-                    valueColor: viewModel.isRegenerating ? .appGreen : .appOnSurface
+                    valueColor: viewModel.isRegenerating ? .appGreen : .appOnSurface,
+                    detail: "Instantaneous HV pack power. Negative values draw energy while driving; positive values flow back in via regen or charging."
                 )
                 MetricTile(
                     icon: "chart.line.uptrend.xyaxis",
                     label: "CELL Δ",
                     // cellVoltDelta is in volts; millivolts is the readable unit here.
                     value: telemetry.cellVoltDelta.map { String(format: "%.0f mV", $0 * 1000) } ?? "—",
-                    valueColor: .cellDelta(telemetry.cellVoltDelta)
+                    valueColor: .cellDelta(telemetry.cellVoltDelta),
+                    detail: "Spread between the highest and lowest cell voltages. Under 30 mV is healthy; 30–50 mV is elevated; above 50 mV warrants a battery check."
                 )
 
                 // Row 2
@@ -781,13 +813,15 @@ struct MetricTilesGrid: View {
                     icon: "speedometer",
                     label: "SPEED",
                     value: viewModel.speed(telemetry.speedKph),
-                    valueColor: .appAccent
+                    valueColor: .appAccent,
+                    detail: "Vehicle speed reported by the car or GPS fallback when the ECU does not publish speed."
                 )
                 MetricTile(
                     icon: "battery.100percent",
                     label: "BMS SOC",
                     value: telemetry.socBms.map { String(format: "%.1f%%", $0) } ?? "—",
-                    valueColor: .appOnSurface
+                    valueColor: .appOnSurface,
+                    detail: "Raw pack state of charge from the BMS before the instrument cluster's top and bottom safety buffers are applied."
                 )
 
                 // Row 3
@@ -795,13 +829,15 @@ struct MetricTilesGrid: View {
                     icon: "battery.100percent.bolt",
                     label: "HV VOLTAGE",
                     value: DashboardViewModel.format(telemetry.packVoltage, unit: "V", decimals: 0),
-                    valueColor: .appAccent
+                    valueColor: .appAccent,
+                    detail: "Total high-voltage traction pack voltage. Rises with state of charge and under charging; sags briefly under heavy acceleration."
                 )
                 MetricTile(
                     icon: "heart.text.clipboard",
                     label: "SOH",
                     value: telemetry.soh.map { String(format: "%.0f%%", $0) } ?? "—",
-                    valueColor: .appGreen
+                    valueColor: .appGreen,
+                    detail: "BMS-estimated battery State of Health relative to factory usable capacity."
                 )
 
                 // Row 4
@@ -811,13 +847,15 @@ struct MetricTilesGrid: View {
                     value: DashboardViewModel.format(telemetry.auxVoltage, unit: "V", decimals: 1),
                     // Below ~12.0 V the 12 V battery is draining faster than the DC-DC
                     // replaces it — the classic E-GMP no-start warning.
-                    valueColor: (telemetry.auxVoltage ?? 12.6) < 12.0 ? .appAmber : .appGreen
+                    valueColor: (telemetry.auxVoltage ?? 12.6) < 12.0 ? .appAmber : .appGreen,
+                    detail: "12 V auxiliary battery voltage. Healthy while awake is 12.4–14.8 V; below 12.0 V indicates the 12 V battery is draining faster than the DC-DC converter tops it up."
                 )
                 MetricTile(
                     icon: "thermometer.medium",
                     label: "PACK TEMP",
                     value: viewModel.temperature(viewModel.packTempC.map(Float.init)),
-                    valueColor: .packTemp(viewModel.packTempC)
+                    valueColor: .packTemp(viewModel.packTempC),
+                    detail: "Average traction battery module temperature. Below 5 °C throttles DC fast charging; 5–40 °C is ideal; above 50 °C risks thermal derating."
                 )
             }
         }
@@ -829,6 +867,9 @@ struct MetricTilesGrid: View {
 
 struct TirePressureVisualizerCard: View {
     let viewModel: DashboardViewModel
+    @ScaledMetric(relativeTo: .headline) private var primaryFontSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption2) private var secondaryFontSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var tempFontSize: CGFloat = 11
 
     /// Below this an E-GMP tire is meaningfully under-inflated.
     private static let lowPressureKpa: Float = 220
@@ -849,22 +890,56 @@ struct TirePressureVisualizerCard: View {
             let temps = viewModel.telemetry.tireTempsC
 
             HStack(spacing: 12) {
-                tireSquare("FL", pressures?.fl, temps?.fl)
-                Spacer()
-                Image(systemName: "car.fill")
-                    .font(.title)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                tireSquare("FR", pressures?.fr, temps?.fr)
-            }
-            HStack(spacing: 12) {
-                tireSquare("RL", pressures?.rl, temps?.rl)
-                Spacer()
-                Spacer()
-                tireSquare("RR", pressures?.rr, temps?.rr)
+                VStack(spacing: 12) {
+                    tireSquare("FL", pressures?.fl, temps?.fl)
+                    tireSquare("RL", pressures?.rl, temps?.rl)
+                }
+
+                Spacer(minLength: 4)
+                topDownCarSilhouette
+                Spacer(minLength: 4)
+
+                VStack(spacing: 12) {
+                    tireSquare("FR", pressures?.fr, temps?.fr)
+                    tireSquare("RR", pressures?.rr, temps?.rr)
+                }
             }
         }
         .cardStyle(.primary)
+    }
+
+    /// Centered top-down car silhouette spanning both front and rear tire rows
+    /// so each corner maps spatially to its wheel at a glance.
+    private var topDownCarSilhouette: some View {
+        VStack(spacing: 4) {
+            Image(systemName: "chevron.up")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color.appSurfaceVariant)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .stroke(Color.appOutline, lineWidth: 1.5)
+                    )
+                VStack(spacing: 10) {
+                    // Windshield
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.appAccent.opacity(0.22))
+                        .frame(width: 42, height: 18)
+                    // Roof cabin
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.appSurface.opacity(0.7))
+                        .frame(width: 38, height: 36)
+                    // Rear glass
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.appAccent.opacity(0.14))
+                        .frame(width: 38, height: 12)
+                }
+            }
+            .frame(width: 62, height: 124)
+        }
+        .accessibilityHidden(true)
     }
 
     private func tireSquare(_ label: String, _ kpa: Float?, _ tempC: Float?) -> some View {
@@ -908,16 +983,23 @@ struct TirePressureVisualizerCard: View {
                     .frame(width: 6, height: 6)
             }
             Text(primaryText)
-                .font(.system(size: 18, weight: .bold))
+                .font(.system(size: primaryFontSize, weight: .bold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.25), value: primaryText)
                 .foregroundStyle(isLow ? Color.appRed : Color.appOnSurface)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             Text(secondaryText)
-                .font(.system(size: 10))
+                .font(.system(size: secondaryFontSize))
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
             Text(viewModel.temperature(tempC))
-                .font(.system(size: 11))
+                .font(.system(size: tempFontSize))
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
-        .frame(minWidth: 72)
+        .frame(minWidth: 82)
         .padding(8)
         .background(statusColor.opacity(0.10))
         .overlay(
