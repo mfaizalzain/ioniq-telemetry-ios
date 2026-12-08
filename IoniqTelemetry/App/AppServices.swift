@@ -7,7 +7,7 @@ import CoreOBD
 import CoreRouting
 import Foundation
 import SwiftData
-@preconcurrency import BackgroundTasks
+import BackgroundTasks
 import UserNotifications
 private let log = Logger(subsystem: "com.fmz.ioniqtelemetry", category: "appservices")
 
@@ -406,9 +406,14 @@ final class AppServices {
 
     private final class TaskCompletionGuard: @unchecked Sendable {
         private let lock = NSLock()
+        private let task: BGTask
         private var completed = false
 
-        func complete(_ task: BGTask, success: Bool) {
+        init(task: BGTask) {
+            self.task = task
+        }
+
+        func complete(success: Bool) {
             lock.lock()
             let shouldComplete = !completed
             completed = true
@@ -424,18 +429,30 @@ final class AppServices {
     private func registerAutoBackupTask() {
         guard !Self.autoBackupTaskRegistered else { return }
         Self.autoBackupTaskRegistered = true
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.autoBackupTaskIdentifier, using: nil) { [weak self] task in
-            guard let processingTask = task as? BGProcessingTask, let self else {
+        Self.registerAutoBackupHandler(identifier: Self.autoBackupTaskIdentifier, services: self)
+    }
+
+    /// Runs outside `@MainActor` so Swift 6 does not infer main-actor isolation on the
+    /// Objective-C `launchHandler` or `expirationHandler` blocks. `BGTaskScheduler`
+    /// invokes both on a background queue (`using: nil`), where a `@MainActor`-isolated
+    /// closure crashes immediately in `_swift_task_checkIsolatedSwift` /
+    /// `_dispatch_assert_queue_fail` (TestFlight 1.0.13 / 20261207055841).
+    private nonisolated static func registerAutoBackupHandler(
+        identifier: String,
+        services: AppServices
+    ) {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { [weak services] task in
+            guard let processingTask = task as? BGProcessingTask, let services else {
                 task.setTaskCompleted(success: false)
                 return
             }
-            let completionGuard = TaskCompletionGuard()
+            let completionGuard = TaskCompletionGuard(task: processingTask)
             let work = Task { @MainActor in
-                await self.handleAutoBackupTask(processingTask, completionGuard: completionGuard)
+                await services.handleAutoBackupTask(completionGuard: completionGuard)
             }
             processingTask.expirationHandler = {
                 work.cancel()
-                completionGuard.complete(processingTask, success: false)
+                completionGuard.complete(success: false)
             }
         }
     }
@@ -466,37 +483,37 @@ final class AppServices {
 
     /// The actual background task body: export, record the timestamp, and
     /// re-schedule the next run.
-    private func handleAutoBackupTask(_ task: BGProcessingTask, completionGuard: TaskCompletionGuard) async {
+    private func handleAutoBackupTask(completionGuard: TaskCompletionGuard) async {
         // A background launch skips `initialize()`, so migrate here too.
         Self.migrateLegacyAutoBackups()
         guard !Task.isCancelled else {
-            completionGuard.complete(task, success: false)
+            completionGuard.complete(success: false)
             return
         }
         let directory = Self.autoBackupDirectory()
         let currentPrefs = preferences.currentPreferences
+        var succeeded = false
         do {
             _ = try backup.exportToPersistentFile(preferences: currentPrefs, directory: directory)
-            guard !Task.isCancelled else {
-                completionGuard.complete(task, success: false)
-                return
+            if !Task.isCancelled {
+                await preferences.update { prefs in
+                    var next = prefs
+                    next.lastAutoBackupDate = Date()
+                    return next
+                }
+                succeeded = !Task.isCancelled
             }
-            await preferences.update { prefs in
-                var next = prefs
-                next.lastAutoBackupDate = Date()
-                return next
-            }
-            completionGuard.complete(task, success: true)
         } catch {
             log.error("[AutoBackup] export failed: \(error.localizedDescription)")
-            completionGuard.complete(task, success: false)
         }
-        // Schedule the next run regardless of success or failure — a transient
-        // error (e.g. disk full) should not kill the schedule permanently.
+        // Schedule the next run before signaling completion (iOS may suspend the
+        // process as soon as `setTaskCompleted` returns), regardless of success or
+        // failure — a transient error (e.g. disk full) should not kill the schedule.
         scheduleOrCancelAutoBackup(
             enabled: currentPrefs.autoBackupEnabled,
             frequency: currentPrefs.autoBackupFrequency
         )
+        completionGuard.complete(success: succeeded)
     }
 
     /// The directory where auto-backup files are stored (Application Support/autobackup/).
