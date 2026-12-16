@@ -592,6 +592,107 @@ def cmd_release(args) -> None:
           f"releaseType={after.get('releaseType')}")
 
 
+def cmd_replace(args) -> None:
+    """Cancel an active IN_REVIEW/WAITING_FOR_REVIEW submission, update that version
+    record to --version (keeping all screenshots/metadata), set What's New, attach
+    --build, and submit for review."""
+    tok = token()
+    aid = app_id()
+    target = args.version
+    if not target:
+        sys.exit("--version is required for replace.")
+
+    subs = call(
+        "GET",
+        f"/apps/{aid}/reviewSubmissions?filter[state]=WAITING_FOR_REVIEW,IN_REVIEW,READY_FOR_REVIEW&limit=10",
+        tok=tok,
+    ).get("data", [])
+    print(f"active reviewSubmissions to cancel: {len(subs)}")
+    for s in subs:
+        print(f"  submission {s['id']} state={s['attributes'].get('state')}")
+
+    notes = notes_from_args(args)
+    if not notes:
+        sys.exit(f"No <locale>/default.txt under {args.notes_dir} and no --notes-text.")
+
+    build = build_for(args.build)
+    if build["attributes"].get("processingState") != "VALID":
+        sys.exit(f"build {build['attributes'].get('version')} is not VALID yet")
+
+    if args.dry_run:
+        print(f"DRY RUN — would cancel {len(subs)} submission(s), set versionString={target}, "
+              f"update What's New ({list(notes.keys())}), attach build {build['attributes'].get('version')}, and submit.")
+        return
+
+    for s in subs:
+        call("PATCH", f"/reviewSubmissions/{s['id']}", {
+            "data": {"type": "reviewSubmissions", "id": s["id"], "attributes": {"canceled": True}}
+        }, tok)
+        print(f"canceled reviewSubmission {s['id']}")
+
+    # Poll briefly until the pulled version transitions to an editable state.
+    editable_states = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"}
+    ver = None
+    for _ in range(12):
+        rows = call(
+            "GET",
+            f"/apps/{aid}/appStoreVersions?filter[platform]=IOS&limit=20"
+            "&fields[appStoreVersions]=versionString,appStoreState,releaseType",
+            tok=tok,
+        ).get("data", [])
+        ver = next((r for r in rows if r["attributes"].get("appStoreState") in editable_states), None)
+        if ver is not None:
+            break
+        time.sleep(3)
+
+    if ver is None:
+        sys.exit("No editable App Store version found after canceling active review submission.")
+
+    vid = ver["id"]
+    old_ver = ver["attributes"].get("versionString")
+    print(f"editable version id={vid} version={old_ver} state={ver['attributes'].get('appStoreState')}")
+
+    if old_ver != target:
+        call("PATCH", f"/appStoreVersions/{vid}", {
+            "data": {"type": "appStoreVersions", "id": vid, "attributes": {"versionString": target}}
+        }, tok)
+        print(f"updated versionString {old_ver} -> {target}")
+
+    for loc in localizations(vid):
+        locale = loc["attributes"]["locale"]
+        if locale not in notes:
+            print(f"::warning::no notes for {locale}; leaving its current text")
+            continue
+        call("PATCH", f"/appStoreVersionLocalizations/{loc['id']}", {
+            "data": {"type": "appStoreVersionLocalizations", "id": loc["id"],
+                     "attributes": {"whatsNew": notes[locale]}}
+        }, tok)
+        print(f"set {locale} whatsNew ({len(notes[locale])} chars)")
+
+    call("PATCH", f"/appStoreVersions/{vid}/relationships/build",
+         {"data": {"type": "builds", "id": build["id"]}}, tok)
+    print(f"attached build {build['attributes'].get('version')}")
+
+    sub = call("POST", "/reviewSubmissions", {
+        "data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"},
+                 "relationships": {"app": {"data": {"type": "apps", "id": aid}}}}
+    }, tok)["data"]
+    call("POST", "/reviewSubmissionItems", {
+        "data": {"type": "reviewSubmissionItems",
+                 "relationships": {
+                     "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub["id"]}},
+                     "appStoreVersion": {"data": {"type": "appStoreVersions", "id": vid}}}}
+    }, tok)
+    call("PATCH", f"/reviewSubmissions/{sub['id']}", {
+        "data": {"type": "reviewSubmissions", "id": sub["id"], "attributes": {"submitted": True}}
+    }, tok)
+    print(f"submitted reviewSubmission {sub['id']} for {target}")
+
+    after = version(target)["attributes"]
+    print(f"verified: {after.get('versionString')} state={after.get('appStoreState')} "
+          f"releaseType={after.get('releaseType')}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -636,6 +737,16 @@ def main() -> None:
     p.add_argument("--build", default="", help="build number; default = newest unexpired")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_submit)
+
+    p = sub.add_parser("replace", help="cancel active review, update version string/notes/build, resubmit")
+    p.add_argument("--version", required=True, help="new marketing version, e.g. 1.0.15")
+    p.add_argument("--build", default="", help="build number; default = newest unexpired")
+    p.add_argument("--notes-dir", default="store_assets/changelogs")
+    p.add_argument("--notes-text", default="",
+                   help="inline What's New (use \\n for newlines); overrides --notes-dir")
+    p.add_argument("--notes-lang", default="en-US", help="locale for --notes-text")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_replace)
 
     args = parser.parse_args()
     args.func(args)
