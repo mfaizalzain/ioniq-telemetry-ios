@@ -169,6 +169,20 @@ public struct BodyLockState: Sendable, Equatable {
     public var needsWalkAwayAttention: Bool {
         allDoorsLocked == false || anyDoorOrHoodOpen
     }
+
+    // HKMC BCM 22BC03/22BC04 bits encode Driver vs Passenger rather than physical Left vs Right:
+    // on LHD cars Driver is on the left; on RHD cars (MY, SG, UK, AU, JP, …) Driver is on the right.
+    public var driverUnlocked: Bool? { frontLeftUnlocked }
+    public var passengerUnlocked: Bool? { frontRightUnlocked }
+    public var driverDoorOpen: Bool? { frontLeftDoorOpen }
+    public var passengerDoorOpen: Bool? { frontRightDoorOpen }
+
+    public func physicalLeftDoorOpen(isRhd: Bool) -> Bool? { isRhd ? passengerDoorOpen : driverDoorOpen }
+    public func physicalRightDoorOpen(isRhd: Bool) -> Bool? { isRhd ? driverDoorOpen : passengerDoorOpen }
+    public func physicalLeftUnlocked(isRhd: Bool) -> Bool? { isRhd ? passengerUnlocked : driverUnlocked }
+    public func physicalRightUnlocked(isRhd: Bool) -> Bool? { isRhd ? driverUnlocked : passengerUnlocked }
+    public func physicalLeftBeltFastened(isRhd: Bool) -> Bool? { isRhd ? passengerSeatbeltFastened : driverSeatbeltFastened }
+    public func physicalRightBeltFastened(isRhd: Bool) -> Bool? { isRhd ? driverSeatbeltFastened : passengerSeatbeltFastened }
 }
 
 // MARK: - Enums

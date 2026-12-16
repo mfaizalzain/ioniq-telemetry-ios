@@ -90,6 +90,18 @@ private struct VehicleSection: View {
             if let vehicle = viewModel.activeVehicle {
                 LabeledContent("Usable capacity", value: String(format: "%.1f kWh", vehicle.usableKwh))
             }
+            Picker(
+                "Steering side",
+                selection: Binding(
+                    get: { viewModel.preferences.driveSide },
+                    set: { viewModel.setDriveSide($0) }
+                )
+            ) {
+                ForEach(DriveSide.allCases, id: \.self) { side in
+                    Text(side.rawValue).tag(side)
+                }
+            }
+            .pickerStyle(.segmented)
             if let profileError = viewModel.profileError {
                 Label(profileError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)

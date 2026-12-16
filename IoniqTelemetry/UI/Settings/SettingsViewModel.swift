@@ -116,6 +116,10 @@ final class SettingsViewModel {
         update { $0.activeProfileId = vehicle.id }
     }
 
+    func setDriveSide(_ side: DriveSide) {
+        update { $0.driveSide = side }
+    }
+
     // MARK: - Adapter control
 
     func startScan() {

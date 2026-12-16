@@ -49,6 +49,25 @@ struct BodyLockDecoderTests {
         #expect(t3.bodyLockState?.needsWalkAwayAttention == false)
     }
 
+    @Test("maps driver door bit 0x20 to physical right on RHD and physical left on LHD")
+    func rhdLhdPhysicalMapping() throws {
+        let assembler = TelemetryAssembler()
+        let t = assembler.merge(
+            current: VehicleTelemetry(),
+            signals: ["bcm_door_flags": 0x20, "bcm_lock_flags": 0x08],
+            now: Date(timeIntervalSince1970: 1_000)
+        )
+        let lock = try #require(t.bodyLockState)
+        #expect(lock.physicalLeftDoorOpen(isRhd: false) == true)
+        #expect(lock.physicalRightDoorOpen(isRhd: false) == false)
+        #expect(lock.physicalLeftUnlocked(isRhd: false) == true)
+        #expect(lock.physicalRightUnlocked(isRhd: false) == false)
+        #expect(lock.physicalLeftDoorOpen(isRhd: true) == false)
+        #expect(lock.physicalRightDoorOpen(isRhd: true) == true)
+        #expect(lock.physicalLeftUnlocked(isRhd: true) == false)
+        #expect(lock.physicalRightUnlocked(isRhd: true) == true)
+    }
+
     @Test("every bundled profile carries bcm_lock, bcm_doors, and cec/ced signals",
           arguments: Ioniq5Constants.bundledProfileAssets.sorted())
     func bundledProfilesDecodeBcmAndCec(asset: String) throws {

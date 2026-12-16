@@ -129,7 +129,11 @@ struct DashboardView: View {
                         VStack(spacing: 16) {
                             MetricTilesGrid(viewModel: viewModel)
                             TirePressureVisualizerCard(viewModel: viewModel)
-                            VehicleSecurityCard(telemetry: viewModel.telemetry)
+                            VehicleSecurityCard(
+                                telemetry: viewModel.telemetry,
+                                isRhd: viewModel.driveSide.isRhd,
+                                onToggleDriveSide: { viewModel.toggleDriveSide() }
+                            )
                         }
                         .frame(maxWidth: .infinity, alignment: .top)
                     }
@@ -151,7 +155,11 @@ struct DashboardView: View {
                     heroAndAlertsColumn(viewModel)
                     MetricTilesGrid(viewModel: viewModel)
                     TirePressureVisualizerCard(viewModel: viewModel)
-                    VehicleSecurityCard(telemetry: viewModel.telemetry)
+                    VehicleSecurityCard(
+                        telemetry: viewModel.telemetry,
+                        isRhd: viewModel.driveSide.isRhd,
+                        onToggleDriveSide: { viewModel.toggleDriveSide() }
+                    )
                     aiDigestCard(viewModel)
                     if viewModel.hasData {
                         BatteryHealthReportView(viewModel: viewModel)
@@ -640,6 +648,8 @@ private struct AlertBannerRow: View {
 
 private struct VehicleSecurityCard: View {
     let telemetry: VehicleTelemetry
+    let isRhd: Bool
+    let onToggleDriveSide: () -> Void
 
     var body: some View {
         if let lock = telemetry.bodyLockState {
@@ -659,6 +669,18 @@ private struct VehicleSecurityCard: View {
                 return "Checking…"
             }()
 
+            let leftDoorOpen = lock.physicalLeftDoorOpen(isRhd: isRhd)
+            let rightDoorOpen = lock.physicalRightDoorOpen(isRhd: isRhd)
+            let leftUnlocked = lock.physicalLeftUnlocked(isRhd: isRhd)
+            let rightUnlocked = lock.physicalRightUnlocked(isRhd: isRhd)
+            let leftBelt = lock.physicalLeftBeltFastened(isRhd: isRhd)
+            let rightBelt = lock.physicalRightBeltFastened(isRhd: isRhd)
+
+            let leftRoleLabel = isRhd ? "Passenger" : "Driver"
+            let rightRoleLabel = isRhd ? "Driver" : "Passenger"
+            let leftBeltLabel = isRhd ? "Pass. Belt" : "Driver Belt"
+            let rightBeltLabel = isRhd ? "Driver Belt" : "Pass. Belt"
+
             VStack(spacing: 14) {
                 HStack {
                     Image(systemName: locked == true ? "lock.fill" : "lock.open.fill")
@@ -669,6 +691,19 @@ private struct VehicleSecurityCard: View {
                         .ioniqStatLabel()
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Button {
+                        onToggleDriveSide()
+                    } label: {
+                        Text(isRhd ? "RHD" : "LHD")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.appSurface.opacity(0.75), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Switch steering side, currently \(isRhd ? "right-hand drive" : "left-hand drive")")
+
                     Text(statusText)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(statusColor)
@@ -680,21 +715,27 @@ private struct VehicleSecurityCard: View {
                 HStack(spacing: 10) {
                     VStack(spacing: 8) {
                         securityChip(
-                            label: "Front Left",
-                            value: doorSummary(open: lock.frontLeftDoorOpen, unlocked: lock.frontLeftUnlocked),
-                            color: doorColor(open: lock.frontLeftDoorOpen, unlocked: lock.frontLeftUnlocked)
+                            label: leftRoleLabel,
+                            value: doorSummary(open: leftDoorOpen, unlocked: leftUnlocked),
+                            color: doorColor(open: leftDoorOpen, unlocked: leftUnlocked)
                         )
                         securityChip(
-                            label: "Driver Belt",
-                            value: beltSummary(lock.driverSeatbeltFastened),
-                            color: lock.driverSeatbeltFastened == true ? .appGreen : .secondary
+                            label: leftBeltLabel,
+                            value: beltSummary(leftBelt),
+                            color: leftBelt == true ? .appGreen : .secondary
                         )
                     }
                     .frame(maxWidth: .infinity)
 
                     ZStack {
-                        topDownCabinCanvas(lock: lock)
-                            .frame(width: 82, height: 128)
+                        topDownCabinCanvas(
+                            leftDoorOpen: leftDoorOpen,
+                            leftUnlocked: leftUnlocked,
+                            rightDoorOpen: rightDoorOpen,
+                            rightUnlocked: rightUnlocked,
+                            hoodOpen: lock.hoodOpen
+                        )
+                        .frame(width: 82, height: 128)
                         Image(systemName: locked == true ? "lock.fill" : "lock.open.fill")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(statusColor)
@@ -704,14 +745,14 @@ private struct VehicleSecurityCard: View {
 
                     VStack(spacing: 8) {
                         securityChip(
-                            label: "Front Right",
-                            value: doorSummary(open: lock.frontRightDoorOpen, unlocked: lock.frontRightUnlocked),
-                            color: doorColor(open: lock.frontRightDoorOpen, unlocked: lock.frontRightUnlocked)
+                            label: rightRoleLabel,
+                            value: doorSummary(open: rightDoorOpen, unlocked: rightUnlocked),
+                            color: doorColor(open: rightDoorOpen, unlocked: rightUnlocked)
                         )
                         securityChip(
-                            label: "Pass. Belt",
-                            value: beltSummary(lock.passengerSeatbeltFastened),
-                            color: lock.passengerSeatbeltFastened == true ? .appGreen : .secondary
+                            label: rightBeltLabel,
+                            value: beltSummary(rightBelt),
+                            color: rightBelt == true ? .appGreen : .secondary
                         )
                     }
                     .frame(maxWidth: .infinity)
@@ -741,7 +782,13 @@ private struct VehicleSecurityCard: View {
         }
     }
 
-    private func topDownCabinCanvas(lock: BodyLockState) -> some View {
+    private func topDownCabinCanvas(
+        leftDoorOpen: Bool?,
+        leftUnlocked: Bool?,
+        rightDoorOpen: Bool?,
+        rightUnlocked: Bool?,
+        hoodOpen: Bool?
+    ) -> some View {
         Canvas { context, size in
             let w = size.width
             let h = size.height
@@ -774,31 +821,31 @@ private struct VehicleSecurityCard: View {
             context.fill(rearGlass, with: .color(Color.appOutline.opacity(0.20)))
 
             // Hood accent bar
-            let hoodColor: Color = lock.hoodOpen == true ? .appRed : (lock.hoodOpen == false ? .appGreen.opacity(0.65) : .secondary.opacity(0.35))
+            let hoodColor: Color = hoodOpen == true ? .appRed : (hoodOpen == false ? .appGreen.opacity(0.65) : .secondary.opacity(0.35))
             var hoodLine = Path()
             hoodLine.move(to: CGPoint(x: bodyRect.minX + bodyRect.width * 0.22, y: bodyRect.minY + 5))
             hoodLine.addLine(to: CGPoint(x: bodyRect.minX + bodyRect.width * 0.78, y: bodyRect.minY + 5))
-            context.stroke(hoodLine, with: .color(hoodColor), style: StrokeStyle(lineWidth: lock.hoodOpen == true ? 3.5 : 2, lineCap: .round))
+            context.stroke(hoodLine, with: .color(hoodColor), style: StrokeStyle(lineWidth: hoodOpen == true ? 3.5 : 2, lineCap: .round))
 
-            // Front Left door wing
-            let flColor = doorColor(open: lock.frontLeftDoorOpen, unlocked: lock.frontLeftUnlocked)
+            // Physical Left door wing
+            let flColor = doorColor(open: leftDoorOpen, unlocked: leftUnlocked)
             var flPath = Path()
             flPath.move(to: CGPoint(x: bodyRect.minX, y: bodyRect.minY + bodyRect.height * 0.30))
             flPath.addLine(to: CGPoint(
-                x: lock.frontLeftDoorOpen == true ? w * 0.04 : bodyRect.minX - 3,
+                x: leftDoorOpen == true ? w * 0.04 : bodyRect.minX - 3,
                 y: bodyRect.minY + bodyRect.height * 0.49
             ))
-            context.stroke(flPath, with: .color(flColor), style: StrokeStyle(lineWidth: lock.frontLeftDoorOpen == true ? 3.5 : 2.5, lineCap: .round))
+            context.stroke(flPath, with: .color(flColor), style: StrokeStyle(lineWidth: leftDoorOpen == true ? 3.5 : 2.5, lineCap: .round))
 
-            // Front Right door wing
-            let frColor = doorColor(open: lock.frontRightDoorOpen, unlocked: lock.frontRightUnlocked)
+            // Physical Right door wing
+            let frColor = doorColor(open: rightDoorOpen, unlocked: rightUnlocked)
             var frPath = Path()
             frPath.move(to: CGPoint(x: bodyRect.maxX, y: bodyRect.minY + bodyRect.height * 0.30))
             frPath.addLine(to: CGPoint(
-                x: lock.frontRightDoorOpen == true ? w * 0.96 : bodyRect.maxX + 3,
+                x: rightDoorOpen == true ? w * 0.96 : bodyRect.maxX + 3,
                 y: bodyRect.minY + bodyRect.height * 0.49
             ))
-            context.stroke(frPath, with: .color(frColor), style: StrokeStyle(lineWidth: lock.frontRightDoorOpen == true ? 3.5 : 2.5, lineCap: .round))
+            context.stroke(frPath, with: .color(frColor), style: StrokeStyle(lineWidth: rightDoorOpen == true ? 3.5 : 2.5, lineCap: .round))
         }
     }
 

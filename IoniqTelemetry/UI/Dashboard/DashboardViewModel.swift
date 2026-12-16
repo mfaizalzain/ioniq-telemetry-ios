@@ -13,6 +13,7 @@ final class DashboardViewModel {
     private(set) var connectionState: ObdConnectionState = .disconnected
     private(set) var vehicleName: String
     private(set) var activeProfileId: String
+    private(set) var driveSide: DriveSide = DriveSide.defaultForDevice()
     private(set) var customUsableBatteryKwh: Float?
     private(set) var unitSystem: UnitSystem = .metric
     private(set) var thermalTip: String?
@@ -34,6 +35,7 @@ final class DashboardViewModel {
         let initialPrefs = services.preferences.currentPreferences
         self.vehicleName = Ioniq5Constants.vehicleNameFor(initialPrefs.activeProfileId)
         self.activeProfileId = initialPrefs.activeProfileId
+        self.driveSide = initialPrefs.driveSide
         self.customUsableBatteryKwh = initialPrefs.customUsableBatteryKwh
         self.unitSystem = initialPrefs.unitSystem
         self.aiKey = initialPrefs.aiKey
@@ -59,6 +61,7 @@ final class DashboardViewModel {
                 guard let self else { return }
                 self.vehicleName = Ioniq5Constants.vehicleNameFor(prefs.activeProfileId)
                 self.activeProfileId = prefs.activeProfileId
+                self.driveSide = prefs.driveSide
                 self.customUsableBatteryKwh = prefs.customUsableBatteryKwh
                 self.unitSystem = prefs.unitSystem
                 self.aiKey = prefs.aiKey
@@ -78,6 +81,18 @@ final class DashboardViewModel {
     /// Display SOC preferred; BMS SOC is the raw pack value and reads a few
     /// percent lower, so it belongs in the stat row rather than the ring.
     var socPercent: Float? { telemetry.socDisplay ?? telemetry.socBms }
+
+    func toggleDriveSide() {
+        let next: DriveSide = driveSide.isRhd ? .lhd : .rhd
+        driveSide = next
+        Task {
+            await services.preferences.update { current in
+                var updated = current
+                updated.driveSide = next
+                return updated
+            }
+        }
+    }
 
     var packTempC: Int? {
         guard !telemetry.moduleTempsC.isEmpty else { return nil }

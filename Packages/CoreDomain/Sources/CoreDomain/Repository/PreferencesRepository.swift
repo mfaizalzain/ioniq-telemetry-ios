@@ -6,6 +6,34 @@ public enum UnitSystem: String, Sendable {
     case imperial = "IMPERIAL"
 }
 
+/// Steering wheel / driver side, used to map BCM driver/passenger signals to physical left/right.
+public enum DriveSide: String, Sendable, CaseIterable {
+    case lhd = "LHD"
+    case rhd = "RHD"
+
+    public var isRhd: Bool { self == .rhd }
+
+    private static let rhdRegions: Set<String> = [
+        "MY", "SG", "GB", "AU", "NZ", "JP", "TH", "ID", "IN", "HK",
+        "ZA", "IE", "BN", "PK", "LK", "BD", "CY", "MT", "KE"
+    ]
+    private static let rhdTimeZonePrefixes: [String] = [
+        "Asia/Kuala_Lumpur", "Asia/Kuching", "Asia/Singapore", "Europe/London",
+        "Europe/Dublin", "Australia/", "Pacific/Auckland", "Asia/Tokyo",
+        "Asia/Bangkok", "Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura",
+        "Asia/Kolkata", "Asia/Calcutta", "Asia/Hong_Kong", "Asia/Brunei",
+        "Africa/Johannesburg"
+    ]
+
+    public static func defaultForDevice() -> DriveSide {
+        if let region = Locale.current.region?.identifier.uppercased(), rhdRegions.contains(region) {
+            return .rhd
+        }
+        let tz = TimeZone.current.identifier
+        return rhdTimeZonePrefixes.contains(where: { tz.hasPrefix($0) }) ? .rhd : .lhd
+    }
+}
+
 /// Light/dark selection. DARK is the default — the phone is mounted in the car and
 /// a light theme glares at night (spec §10.1); SYSTEM follows the OS setting.
 public enum ThemeMode: String, Sendable {
@@ -89,6 +117,7 @@ public struct UserPreferences: Sendable {
     /// have been logged to fit it.
     public var calibration: CalibrationSnapshot
     public var activeProfileId: String
+    public var driveSide: DriveSide
     public var customUsableBatteryKwh: Float?
     public var customVehicleName: String?
     public var priceWeight: Float
@@ -165,6 +194,7 @@ public struct UserPreferences: Sendable {
         payloadMassKg: Float = 100,
         calibration: CalibrationSnapshot = .unset,
         activeProfileId: String = "ioniq5_2022_77kwh",
+        driveSide: DriveSide = DriveSide.defaultForDevice(),
         customUsableBatteryKwh: Float? = nil,
         customVehicleName: String? = nil,
         priceWeight: Float = 0,
@@ -204,6 +234,7 @@ public struct UserPreferences: Sendable {
         self.payloadMassKg = payloadMassKg
         self.calibration = calibration
         self.activeProfileId = activeProfileId
+        self.driveSide = driveSide
         self.customUsableBatteryKwh = customUsableBatteryKwh
         self.customVehicleName = customVehicleName
         self.priceWeight = priceWeight

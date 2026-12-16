@@ -115,6 +115,12 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
             fittedSampleKm: defaults.float(forKey: "calibrationFittedKm")
         )
         prefs.activeProfileId = defaults.string(forKey: "activeProfileId") ?? "ioniq5_2022_77kwh"
+        if let raw = defaults.string(forKey: "driveSide"),
+           let val = DriveSide(rawValue: raw) {
+            prefs.driveSide = val
+        } else {
+            prefs.driveSide = DriveSide.defaultForDevice()
+        }
         prefs.customUsableBatteryKwh = defaults.floatOrNil(forKey: "customUsableBatteryKwh")
         prefs.customVehicleName = defaults.string(forKey: "customVehicleName")
         prefs.priceWeight = defaults.float(forKey: "priceWeight", default: 0)
@@ -180,6 +186,7 @@ public final class PreferencesRepositoryImpl: PreferencesRepository, @unchecked 
         defaults.set(prefs.calibration.auxScale, forKey: "calibrationAuxScale")
         defaults.set(prefs.calibration.fittedSampleKm, forKey: "calibrationFittedKm")
         defaults.set(prefs.activeProfileId, forKey: "activeProfileId")
+        defaults.set(prefs.driveSide.rawValue, forKey: "driveSide")
         Self.setFloatOrNil(prefs.customUsableBatteryKwh, forKey: "customUsableBatteryKwh", in: defaults)
         defaults.set(prefs.customVehicleName, forKey: "customVehicleName")
         defaults.set(prefs.priceWeight, forKey: "priceWeight")

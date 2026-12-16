@@ -20,6 +20,15 @@ including TestFlight-only builds.
 
 Nothing yet.
 
+## [1.0.15] — 2026-12-16 — build 25
+
+Full RHD and LHD steering-side support across every supported E-GMP vehicle.
+
+### Added
+
+- **Steering Side (`LHD` / `RHD`) in Settings & Dashboard.** Added `DriveSide` to `UserPreferences` (auto-defaults to RHD for RHD regions/timezones such as Malaysia, Singapore, UK, Australia, and Japan) with a segmented picker in Settings → Vehicle and a synced 1-tap `RHD`/`LHD` pill on the Doors & Locks visualizer.
+- **Physical left/right door & belt mirroring.** Correctly maps BCM driver/passenger bits (`0x20`/`0x08` driver, `0x10`/`0x04` passenger) onto the right side of the 2D cabin silhouette for RHD cars and left side for LHD cars.
+
 ## [1.0.14] — 2026-12-16 — build 24
 
 Read-only IGPM/BCM door & lock monitoring, walk-away unlocked alerts, and upgraded Dashboard & CarPlay UI.
