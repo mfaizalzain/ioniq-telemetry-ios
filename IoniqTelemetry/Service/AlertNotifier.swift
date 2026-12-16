@@ -13,6 +13,7 @@ final class AlertNotifier {
         case tirePressure
         case chargerOccupancy
         case replanAdvice
+        case walkAwayLock
 
         /// One identifier per category so a newer alert of the same kind replaces
         /// the old one instead of stacking up in Notification Centre.

@@ -248,3 +248,67 @@ public final class BatteryHealthEstimator {
         return estimatedSohPercent
     }
 }
+
+// MARK: - WalkAwayLockMonitor
+
+/// Alerts the driver once when the OBD adapter disconnects after parking while the
+/// car still reports an unlocked door or an open door/hood.
+///
+/// Mirrors Android's `WalkAwayLockMonitor`: designed for BLE dongles like the Vgate
+/// iCar Pro 2S so the app alerts on walk-away without polling the car while parked.
+public final class WalkAwayLockMonitor {
+    private let maxLockStateAge: TimeInterval
+    private let onAlert: (BodyLockState) -> Void
+
+    private var wasConnected = false
+    private var wasStationary = false
+    private var lastLockState: BodyLockState?
+    private var lastLockAt: Date?
+    private var alertedThisDisconnect = false
+
+    public init(
+        maxLockStateAge: TimeInterval = 120,
+        onAlert: @escaping (BodyLockState) -> Void
+    ) {
+        self.maxLockStateAge = maxLockStateAge
+        self.onAlert = onAlert
+    }
+
+    public func onTelemetry(_ telemetry: VehicleTelemetry, now: Date? = nil) {
+        let ts = now ?? telemetry.timestamp
+        if telemetry.connectionState == .connected {
+            wasConnected = true
+            alertedThisDisconnect = false
+            wasStationary = telemetry.speedKph.map { $0 <= 3 } ?? true
+            if let lock = telemetry.bodyLockState {
+                lastLockState = lock
+                lastLockAt = ts
+            }
+            return
+        }
+
+        if telemetry.connectionState == .disconnected || telemetry.connectionState == .error {
+            onDisconnect(now: ts)
+        }
+    }
+
+    public func onDisconnect(now: Date = Date()) {
+        guard wasConnected, !alertedThisDisconnect else { return }
+        wasConnected = false
+
+        guard let state = lastLockState, let seenAt = lastLockAt else { return }
+        let age = now.timeIntervalSince(seenAt)
+        if wasStationary, age >= 0, age <= maxLockStateAge, state.needsWalkAwayAttention {
+            alertedThisDisconnect = true
+            onAlert(state)
+        }
+    }
+
+    public func reset() {
+        wasConnected = false
+        wasStationary = false
+        lastLockState = nil
+        lastLockAt = nil
+        alertedThisDisconnect = false
+    }
+}

@@ -20,6 +20,17 @@ including TestFlight-only builds.
 
 Nothing yet.
 
+## [1.0.14] — 2026-12-16 — build 24
+
+Read-only IGPM/BCM door & lock monitoring, walk-away unlocked alerts, and upgraded Dashboard & CarPlay UI.
+
+### Added
+
+- **Doors & Locks 2D cabin visualizer (BCM `0x770`, read-only).** Added `22BC04` (FL/FR lock status) and `22BC03` (FL/FR door open, hood open, seatbelts) across all E-GMP profiles, with a top-down cabin silhouette card and open/unlocked safety banners on the Dashboard.
+- **Walk-Away Unlocked Alert.** `WalkAwayLockMonitor` posts a time-sensitive notification once if BLE disconnects after parking while doors are unlocked or a door/hood is left open.
+- **Extra BMS `220101` telemetry.** Added Max/Min cell indices (`#max/#min`) to the Cell Δ metric tile plus lifetime `CEC`/`CED` kWh counters.
+- **CarPlay enhancements.** Vehicle tab now displays **Doors** status (promoting open door/hood alerts to the top), and Charging tab adds **12 V Aux** and **Lifetime charged (CEC kWh)**.
+
 ## [1.0.13] — unreleased — build 23
 
 iPhone Duo support: the app now uses the 7.6" inner display instead of running

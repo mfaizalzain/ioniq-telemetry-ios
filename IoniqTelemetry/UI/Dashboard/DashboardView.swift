@@ -129,6 +129,7 @@ struct DashboardView: View {
                         VStack(spacing: 16) {
                             MetricTilesGrid(viewModel: viewModel)
                             TirePressureVisualizerCard(viewModel: viewModel)
+                            VehicleSecurityCard(telemetry: viewModel.telemetry)
                         }
                         .frame(maxWidth: .infinity, alignment: .top)
                     }
@@ -150,6 +151,7 @@ struct DashboardView: View {
                     heroAndAlertsColumn(viewModel)
                     MetricTilesGrid(viewModel: viewModel)
                     TirePressureVisualizerCard(viewModel: viewModel)
+                    VehicleSecurityCard(telemetry: viewModel.telemetry)
                     aiDigestCard(viewModel)
                     if viewModel.hasData {
                         BatteryHealthReportView(viewModel: viewModel)
@@ -582,6 +584,28 @@ private struct DashboardAlertBanners: View {
             ))
         }
 
+        // BCM Door / Hood Open or Left Unlocked (0x770)
+        if let lock = telemetry.bodyLockState {
+            let isStationary = (telemetry.speedKph ?? 0) < 3
+            if lock.anyDoorOrHoodOpen {
+                alerts.append(AlertBanner(
+                    id: "bcm_door_open",
+                    icon: "car.side.door.open.fill",
+                    title: "Door or Hood Open",
+                    message: "A door or the hood is reporting open on the BCM.",
+                    isCritical: true
+                ))
+            } else if viewModel.connectionState != .connected && isStationary && lock.allDoorsLocked == false {
+                alerts.append(AlertBanner(
+                    id: "bcm_unlocked",
+                    icon: "lock.open.fill",
+                    title: "Last Seen Unlocked",
+                    message: "Your Ioniq disconnected while the doors were unlocked.",
+                    isCritical: false
+                ))
+            }
+        }
+
         return alerts
     }
 }
@@ -609,6 +633,215 @@ private struct AlertBannerRow: View {
             in: RoundedRectangle(cornerRadius: .cornerSmall)
         )
         .animation(.easeInOut, value: alert.id)
+    }
+}
+
+// MARK: - Doors & Locks 2D Cabin Visualizer (BCM 0x770)
+
+private struct VehicleSecurityCard: View {
+    let telemetry: VehicleTelemetry
+
+    var body: some View {
+        if let lock = telemetry.bodyLockState {
+            let locked = lock.allDoorsLocked
+            let openWarning = lock.anyDoorOrHoodOpen
+            let statusColor: Color = {
+                if openWarning { return .appRed }
+                if locked == true { return .appGreen }
+                if locked == false { return .appAmber }
+                return .secondary
+            }()
+            let statusText: String = {
+                if lock.hoodOpen == true { return "Hood Open" }
+                if openWarning { return "Door Open" }
+                if locked == true { return "Locked" }
+                if locked == false { return "Unlocked" }
+                return "Checking…"
+            }()
+
+            VStack(spacing: 14) {
+                HStack {
+                    Image(systemName: locked == true ? "lock.fill" : "lock.open.fill")
+                        .font(.ioniqCaption)
+                        .foregroundStyle(statusColor)
+                    Text("DOORS & LOCKS")
+                        .font(.ioniqCaption.weight(.medium))
+                        .ioniqStatLabel()
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(statusText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(statusColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(statusColor.opacity(0.16), in: Capsule())
+                }
+
+                HStack(spacing: 10) {
+                    VStack(spacing: 8) {
+                        securityChip(
+                            label: "Front Left",
+                            value: doorSummary(open: lock.frontLeftDoorOpen, unlocked: lock.frontLeftUnlocked),
+                            color: doorColor(open: lock.frontLeftDoorOpen, unlocked: lock.frontLeftUnlocked)
+                        )
+                        securityChip(
+                            label: "Driver Belt",
+                            value: beltSummary(lock.driverSeatbeltFastened),
+                            color: lock.driverSeatbeltFastened == true ? .appGreen : .secondary
+                        )
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    ZStack {
+                        topDownCabinCanvas(lock: lock)
+                            .frame(width: 82, height: 128)
+                        Image(systemName: locked == true ? "lock.fill" : "lock.open.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(statusColor)
+                            .frame(width: 28, height: 28)
+                            .background(statusColor.opacity(0.18), in: Circle())
+                    }
+
+                    VStack(spacing: 8) {
+                        securityChip(
+                            label: "Front Right",
+                            value: doorSummary(open: lock.frontRightDoorOpen, unlocked: lock.frontRightUnlocked),
+                            color: doorColor(open: lock.frontRightDoorOpen, unlocked: lock.frontRightUnlocked)
+                        )
+                        securityChip(
+                            label: "Pass. Belt",
+                            value: beltSummary(lock.passengerSeatbeltFastened),
+                            color: lock.passengerSeatbeltFastened == true ? .appGreen : .secondary
+                        )
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                HStack {
+                    let hoodColor: Color = lock.hoodOpen == true ? .appRed : (lock.hoodOpen == false ? .appGreen : .secondary)
+                    Text("Hood: \(hoodSummary(lock.hoodOpen))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(hoodColor)
+                    Spacer()
+                    if let cec = telemetry.cumulativeEnergyChargedKwh,
+                       let ced = telemetry.cumulativeEnergyDischargedKwh {
+                        Text(String(format: "CEC %.0f · CED %.0f kWh", cec, ced))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.appSurface.opacity(0.6), in: RoundedRectangle(cornerRadius: .cornerSmall))
+            }
+            .cardStyle(.primary)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Doors and locks: \(statusText)")
+        }
+    }
+
+    private func topDownCabinCanvas(lock: BodyLockState) -> some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            let bodyRect = CGRect(x: w * 0.22, y: h * 0.08, width: w * 0.56, height: h * 0.84)
+            let bodyPath = Path(roundedRect: bodyRect, cornerRadius: bodyRect.width * 0.32)
+
+            context.fill(bodyPath, with: .color(Color.appSurface.opacity(0.75)))
+            context.stroke(bodyPath, with: .color(Color.appOutline.opacity(0.65)), lineWidth: 1.8)
+
+            // Windshield & rear glass
+            let frontGlass = Path(
+                roundedRect: CGRect(
+                    x: bodyRect.minX + bodyRect.width * 0.14,
+                    y: bodyRect.minY + bodyRect.height * 0.20,
+                    width: bodyRect.width * 0.72,
+                    height: bodyRect.height * 0.15
+                ),
+                cornerRadius: 5
+            )
+            let rearGlass = Path(
+                roundedRect: CGRect(
+                    x: bodyRect.minX + bodyRect.width * 0.16,
+                    y: bodyRect.minY + bodyRect.height * 0.72,
+                    width: bodyRect.width * 0.68,
+                    height: bodyRect.height * 0.11
+                ),
+                cornerRadius: 4
+            )
+            context.fill(frontGlass, with: .color(Color.appOutline.opacity(0.25)))
+            context.fill(rearGlass, with: .color(Color.appOutline.opacity(0.20)))
+
+            // Hood accent bar
+            let hoodColor: Color = lock.hoodOpen == true ? .appRed : (lock.hoodOpen == false ? .appGreen.opacity(0.65) : .secondary.opacity(0.35))
+            var hoodLine = Path()
+            hoodLine.move(to: CGPoint(x: bodyRect.minX + bodyRect.width * 0.22, y: bodyRect.minY + 5))
+            hoodLine.addLine(to: CGPoint(x: bodyRect.minX + bodyRect.width * 0.78, y: bodyRect.minY + 5))
+            context.stroke(hoodLine, with: .color(hoodColor), style: StrokeStyle(lineWidth: lock.hoodOpen == true ? 3.5 : 2, lineCap: .round))
+
+            // Front Left door wing
+            let flColor = doorColor(open: lock.frontLeftDoorOpen, unlocked: lock.frontLeftUnlocked)
+            var flPath = Path()
+            flPath.move(to: CGPoint(x: bodyRect.minX, y: bodyRect.minY + bodyRect.height * 0.30))
+            flPath.addLine(to: CGPoint(
+                x: lock.frontLeftDoorOpen == true ? w * 0.04 : bodyRect.minX - 3,
+                y: bodyRect.minY + bodyRect.height * 0.49
+            ))
+            context.stroke(flPath, with: .color(flColor), style: StrokeStyle(lineWidth: lock.frontLeftDoorOpen == true ? 3.5 : 2.5, lineCap: .round))
+
+            // Front Right door wing
+            let frColor = doorColor(open: lock.frontRightDoorOpen, unlocked: lock.frontRightUnlocked)
+            var frPath = Path()
+            frPath.move(to: CGPoint(x: bodyRect.maxX, y: bodyRect.minY + bodyRect.height * 0.30))
+            frPath.addLine(to: CGPoint(
+                x: lock.frontRightDoorOpen == true ? w * 0.96 : bodyRect.maxX + 3,
+                y: bodyRect.minY + bodyRect.height * 0.49
+            ))
+            context.stroke(frPath, with: .color(frColor), style: StrokeStyle(lineWidth: lock.frontRightDoorOpen == true ? 3.5 : 2.5, lineCap: .round))
+        }
+    }
+
+    private func doorColor(open: Bool?, unlocked: Bool?) -> Color {
+        if open == true { return .appRed }
+        if unlocked == true { return .appAmber }
+        if unlocked == false || open == false { return .appGreen }
+        return .secondary
+    }
+
+    private func doorSummary(open: Bool?, unlocked: Bool?) -> String {
+        if open == true { return "Open" }
+        if unlocked == true { return "Unlocked" }
+        if unlocked == false { return "Locked" }
+        if open == false { return "Closed" }
+        return "—"
+    }
+
+    private func hoodSummary(_ open: Bool?) -> String {
+        if open == true { return "Open" }
+        if open == false { return "Closed" }
+        return "—"
+    }
+
+    private func beltSummary(_ fastened: Bool?) -> String {
+        if fastened == true { return "Fastened" }
+        if fastened == false { return "Unbuckled" }
+        return "—"
+    }
+
+    private func securityChip(label: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.appSurface.opacity(0.65), in: RoundedRectangle(cornerRadius: .cornerSmall))
     }
 }
 
@@ -799,9 +1032,15 @@ struct MetricTilesGrid: View {
                     valueColor: viewModel.isRegenerating ? .appGreen : .appOnSurface,
                     detail: "Instantaneous HV pack power. Negative values draw energy while driving; positive values flow back in via regen or charging."
                 )
+                let cellIdxLabel: String = {
+                    if let hi = telemetry.cellVoltMaxNo, let lo = telemetry.cellVoltMinNo {
+                        return "CELL Δ · #\(hi)/#\(lo)"
+                    }
+                    return "CELL Δ"
+                }()
                 MetricTile(
                     icon: "chart.line.uptrend.xyaxis",
-                    label: "CELL Δ",
+                    label: cellIdxLabel,
                     // cellVoltDelta is in volts; millivolts is the readable unit here.
                     value: telemetry.cellVoltDelta.map { String(format: "%.0f mV", $0 * 1000) } ?? "—",
                     valueColor: .cellDelta(telemetry.cellVoltDelta),

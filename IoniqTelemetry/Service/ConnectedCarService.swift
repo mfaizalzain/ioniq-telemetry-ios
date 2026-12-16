@@ -40,6 +40,7 @@ final class ConnectedCarService {
     private var occupancyMonitor: OccupancyAlertMonitor!
     private var chargeAlerts: ChargeAlertMonitor!
     private var tirePressure: TirePressureMonitor!
+    private var walkAwayLock: WalkAwayLockMonitor!
     private var healthEstimator: BatteryHealthEstimator!
     private var healthEstimatorProfileId: String
     private var healthEstimatorCustomKwh: Float?
@@ -106,6 +107,9 @@ final class ConnectedCarService {
         tirePressure = TirePressureMonitor { [weak self] low in
             self?.postTireAlert(low)
         }
+        walkAwayLock = WalkAwayLockMonitor { [weak self] state in
+            self?.postWalkAwayLockAlert(state)
+        }
         occupancyMonitor = OccupancyAlertMonitor(
             availabilityNear: { [occupancy = services.occupancy] charger, radius, key in
                 guard let snapshot = try? await occupancy.occupancyNear(
@@ -162,6 +166,7 @@ final class ConnectedCarService {
                     self.location.start()
                     self.startLiveActivity()
                 } else if state == .disconnected || state == .error {
+                    self.walkAwayLock.onDisconnect()
                     self.location.stop()
                     self.finalizeActiveTrip()
                     self.driveMonitor.reset()
@@ -428,6 +433,7 @@ final class ConnectedCarService {
 
         chargeAlerts.onTelemetry(telemetry)
         tirePressure.onTelemetry(telemetry)
+        walkAwayLock.onTelemetry(telemetry)
         updateHealthEstimate(telemetry)
         updateLiveActivity(telemetry)
         checkPlanProgress(telemetry, fix: frame.fix)
@@ -802,6 +808,16 @@ final class ConnectedCarService {
                 title: low.count > 1 ? "Low tyre pressure" : "Low tyre pressure: \(low[0].0)",
                 body: detail
             )
+        }
+    }
+
+    private func postWalkAwayLockAlert(_ lockState: BodyLockState) {
+        let title = lockState.anyDoorOrHoodOpen ? "Door or hood left open" : "Car may be unlocked"
+        let body = lockState.anyDoorOrHoodOpen
+            ? "Your Ioniq disconnected while a door or the hood was still open."
+            : "Your Ioniq disconnected after parking while the doors were still unlocked."
+        Task {
+            await notifier.post(.walkAwayLock, title: title, body: body)
         }
     }
 }

@@ -312,6 +312,22 @@ final class CarPlayCoordinator {
             }
             items.append(CPInformationItem(title: String(localized: "Arrive"), detail: detail))
         }
+        if let lock = telemetry.bodyLockState {
+            let lockDetail: String = {
+                if lock.hoodOpen == true { return String(localized: "Hood open") }
+                if lock.anyDoorOrHoodOpen { return String(localized: "Door open") }
+                if lock.allDoorsLocked == true { return String(localized: "Locked") }
+                if lock.allDoorsLocked == false { return String(localized: "Unlocked") }
+                return "—"
+            }()
+            let lockItem = CPInformationItem(title: String(localized: "Doors"), detail: lockDetail)
+            if lock.anyDoorOrHoodOpen {
+                // Promote open door/hood right after Charge so the driver spots it immediately.
+                items.insert(lockItem, at: min(1, items.count))
+            } else {
+                items.append(lockItem)
+            }
+        }
         if let low = lowTyres, !low.isEmpty {
             items.append(CPInformationItem(title: String(localized: "Low tyre"), detail: low))
         }
@@ -416,6 +432,18 @@ final class CarPlayCoordinator {
             items.append(CPInformationItem(
                 title: String(format: String(localized: "To %d%%"), Int(target)),
                 detail: label == CarPlayMetrics.chargeTimeUnknown ? "—" : label
+            ))
+        }
+        if let aux = telemetry.auxVoltage {
+            items.append(CPInformationItem(
+                title: String(localized: "12 V Aux"),
+                detail: String(format: "%.1f V", aux)
+            ))
+        }
+        if let cec = telemetry.cumulativeEnergyChargedKwh {
+            items.append(CPInformationItem(
+                title: String(localized: "Lifetime charged"),
+                detail: String(format: "%.0f kWh", cec)
             ))
         }
         chargingTemplate.items = CarPlayLimits.clamp(items, to: CarPlayLimits.informationItemLimit)

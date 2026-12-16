@@ -12,7 +12,11 @@ public struct VehicleTelemetry: Sendable, Equatable {
     public var powerKw: Float?
     public var cellVoltMin: Float?
     public var cellVoltMax: Float?
+    public var cellVoltMinNo: Int?
+    public var cellVoltMaxNo: Int?
     public var cellVoltDelta: Float?
+    public var cumulativeEnergyChargedKwh: Float?
+    public var cumulativeEnergyDischargedKwh: Float?
     public var moduleTempsC: [Int]
     public var inletTempC: Int?
     public var ambientTempC: Int?
@@ -23,6 +27,7 @@ public struct VehicleTelemetry: Sendable, Equatable {
     public var auxVoltage: Float?
     public var tirePressuresKpa: TirePressures?
     public var tireTempsC: TireTemperatures?
+    public var bodyLockState: BodyLockState?
     public var isCharging: Bool
     public var chargeType: ChargeType?
     public var connectionState: ObdConnectionState
@@ -37,7 +42,11 @@ public struct VehicleTelemetry: Sendable, Equatable {
         powerKw: Float? = nil,
         cellVoltMin: Float? = nil,
         cellVoltMax: Float? = nil,
+        cellVoltMinNo: Int? = nil,
+        cellVoltMaxNo: Int? = nil,
         cellVoltDelta: Float? = nil,
+        cumulativeEnergyChargedKwh: Float? = nil,
+        cumulativeEnergyDischargedKwh: Float? = nil,
         moduleTempsC: [Int] = [],
         inletTempC: Int? = nil,
         ambientTempC: Int? = nil,
@@ -48,6 +57,7 @@ public struct VehicleTelemetry: Sendable, Equatable {
         auxVoltage: Float? = nil,
         tirePressuresKpa: TirePressures? = nil,
         tireTempsC: TireTemperatures? = nil,
+        bodyLockState: BodyLockState? = nil,
         isCharging: Bool = false,
         chargeType: ChargeType? = nil,
         connectionState: ObdConnectionState = .disconnected
@@ -61,7 +71,11 @@ public struct VehicleTelemetry: Sendable, Equatable {
         self.powerKw = powerKw
         self.cellVoltMin = cellVoltMin
         self.cellVoltMax = cellVoltMax
+        self.cellVoltMinNo = cellVoltMinNo
+        self.cellVoltMaxNo = cellVoltMaxNo
         self.cellVoltDelta = cellVoltDelta
+        self.cumulativeEnergyChargedKwh = cumulativeEnergyChargedKwh
+        self.cumulativeEnergyDischargedKwh = cumulativeEnergyDischargedKwh
         self.moduleTempsC = moduleTempsC
         self.inletTempC = inletTempC
         self.ambientTempC = ambientTempC
@@ -72,6 +86,7 @@ public struct VehicleTelemetry: Sendable, Equatable {
         self.auxVoltage = auxVoltage
         self.tirePressuresKpa = tirePressuresKpa
         self.tireTempsC = tireTempsC
+        self.bodyLockState = bodyLockState
         self.isCharging = isCharging
         self.chargeType = chargeType
         self.connectionState = connectionState
@@ -105,6 +120,54 @@ public struct TireTemperatures: Sendable, Equatable {
         self.fr = fr
         self.rl = rl
         self.rr = rr
+    }
+}
+
+// MARK: - Body Lock & Doors (BCM 0x770)
+
+/// Read-only body lock & door states decoded from the IGPM/BCM ECU (0x770).
+/// Mirrors Android's `BodyLockState` in `VehicleTelemetry.kt`.
+public struct BodyLockState: Sendable, Equatable {
+    public var frontLeftUnlocked: Bool?
+    public var frontRightUnlocked: Bool?
+    public var frontLeftDoorOpen: Bool?
+    public var frontRightDoorOpen: Bool?
+    public var hoodOpen: Bool?
+    public var driverSeatbeltFastened: Bool?
+    public var passengerSeatbeltFastened: Bool?
+
+    public init(
+        frontLeftUnlocked: Bool? = nil,
+        frontRightUnlocked: Bool? = nil,
+        frontLeftDoorOpen: Bool? = nil,
+        frontRightDoorOpen: Bool? = nil,
+        hoodOpen: Bool? = nil,
+        driverSeatbeltFastened: Bool? = nil,
+        passengerSeatbeltFastened: Bool? = nil
+    ) {
+        self.frontLeftUnlocked = frontLeftUnlocked
+        self.frontRightUnlocked = frontRightUnlocked
+        self.frontLeftDoorOpen = frontLeftDoorOpen
+        self.frontRightDoorOpen = frontRightDoorOpen
+        self.hoodOpen = hoodOpen
+        self.driverSeatbeltFastened = driverSeatbeltFastened
+        self.passengerSeatbeltFastened = passengerSeatbeltFastened
+    }
+
+    /// True only when lock flags were decoded and neither front door is unlocked.
+    public var allDoorsLocked: Bool? {
+        if frontLeftUnlocked == nil && frontRightUnlocked == nil { return nil }
+        return frontLeftUnlocked != true && frontRightUnlocked != true
+    }
+
+    /// True when any monitored door or the hood is open.
+    public var anyDoorOrHoodOpen: Bool {
+        frontLeftDoorOpen == true || frontRightDoorOpen == true || hoodOpen == true
+    }
+
+    /// True when walking away deserves an alert (unlocked or a door/hood left open).
+    public var needsWalkAwayAttention: Bool {
+        allDoorsLocked == false || anyDoorOrHoodOpen
     }
 }
 
