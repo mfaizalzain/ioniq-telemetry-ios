@@ -1,7 +1,7 @@
-1.0.13 — built for foldables.
+1.0.15 — Doors & Locks monitoring, RHD/LHD support & CarPlay upgrades.
 
-iPhone Duo's 7.6" inner screen now fills properly instead of running letterboxed in an iOS 26 compatibility window. The app also gains layouts that use the extra width: the dashboard and plan screens split into two columns, Trips becomes a list-plus-detail view where the fold falls between them, and Settings keeps its form to a readable width instead of stretching rows edge to edge. Column layouts keep clear of the fold's crease so nothing lands on the hinge.
-
-Text size is now capped at the first accessibility step, so telemetry cards stay glanceable and do not clip on either display.
-
-Everything from 1.0.12 is included: auto-connect, so a saved BLE adapter opens a session by itself when the car wakes, and the CarPlay correctness pass with unit-aware distances and a fully translated car screen.
+• New 2D Doors & Locks cabin visualizer reading live lock, door, hood, and seatbelt states from the BCM (read-only).
+• Full RHD and LHD steering-side support for all E-GMP vehicles (auto-detected by region/timezone, with a toggle in Settings and on the Dashboard).
+• Walk-away alert if Bluetooth disconnects after parking while doors are unlocked or a door/hood is left open.
+• CarPlay: Vehicle tab now shows Doors & Locks status (with open-door alerts prioritized), and Charging tab adds 12 V Aux and lifetime charged kWh.
+• Live Activity & Dynamic Island support, plus Max/Min cell numbers and lifetime CEC/CED kWh on the Dashboard.
